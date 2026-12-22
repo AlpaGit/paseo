@@ -118,6 +118,7 @@ import {
   loadAgentHistory,
   type AgentHistorySource,
 } from "./agent/agent-loading.js";
+import { draftBeforeFirstMessage } from "./plugins/builtin/alpa-open.js";
 import {
   sendPromptToAgent,
   waitForAgentRunStartWithTimeout,
@@ -6736,7 +6737,8 @@ export class Session {
   private async handleListCommandsRequest(
     msg: Extract<SessionInboundMessage, { type: "list_commands_request" }>,
   ): Promise<void> {
-    const { agentId, requestId, draftConfig } = msg;
+    const { agentId, requestId } = msg;
+    let { draftConfig } = msg;
     this.sessionLogger.debug(
       { agentId, draftConfig },
       `Handling list commands request for agent ${agentId}`,
@@ -6747,8 +6749,10 @@ export class Session {
       // Check the record even when loaded: a timeline read loads an archived agent for history,
       // and listing its commands would start the provider process.
       const stored = await this.agentStorage.get(agentId);
+      const imported = existing ? null : draftBeforeFirstMessage(stored);
+      draftConfig = imported ?? draftConfig;
       const agent =
-        !stored?.archivedAt && (existing || stored)
+        !imported && !stored?.archivedAt && (existing || stored)
           ? await ensureAgentLoaded(agentId, {
               agentManager: this.agentManager,
               agentStorage: this.agentStorage,

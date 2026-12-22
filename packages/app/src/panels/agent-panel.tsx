@@ -106,6 +106,7 @@ import {
 import { WorkspaceDraftComposer } from "@/composer/draft/workspace-tab";
 import { type DraftConversation, useDraftTimeline } from "@/composer/draft/timeline";
 import { AgentTracks } from "@/panels/agent-tracks";
+import { ChatCommands } from "@/panels/chat-commands";
 import { OverlayDismissalScope } from "@/components/ui/overlay-dismissal";
 import { ParentAgentCallout, useParentAgentId } from "@/subagents/parent";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
@@ -1467,13 +1468,16 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       onRewindComplete={handleRewindComplete}
     >
       {hasAgentComposer ? (
-        <RewindCommandCenterRegistration
-          serverId={serverId}
-          agentId={agentId}
-          capabilities={agentState.capabilities}
-          timelineSync={timelineSync}
-          enabled={isPaneFocused}
-        />
+        <>
+          <RewindCommandCenterRegistration
+            serverId={serverId}
+            agentId={agentId}
+            capabilities={agentState.capabilities}
+            timelineSync={timelineSync}
+            enabled={isPaneFocused}
+          />
+          <ChatCommands serverId={serverId} agentId={agentId} enabled={isPaneFocused} />
+        </>
       ) : null}
       <View style={styles.root}>
         {dock}

@@ -407,6 +407,9 @@ export class ScheduleService {
   }
 
   async create(input: CreateScheduleInput): Promise<StoredSchedule> {
+    // `paseo heartbeat create`, run by the agent, follows the rule of its tool: one set again
+    // under its name takes the old one's place, and the user's pause with it.
+    if (input.target.type === "agent") return this.createOrReplace(input);
     const prompt = normalizePrompt(input.prompt);
     validateScheduleCadence(input.cadence);
     return this.createScheduleRecord(input, {
@@ -468,15 +471,17 @@ export class ScheduleService {
         const cadence = mergeScheduleCadenceTimezone(current.cadence, input.cadence);
         const runOnCreate = input.runOnCreate ?? cadence.type === "every";
         const nextRunAt = runOnCreate ? now : computeNextRunAt(cadence, now);
+        // Only the user pauses a heartbeat: its agent setting it again leaves it paused.
+        const staysPaused = current.status === "paused" && current.target.type === "agent";
         return {
           ...current,
           name,
           prompt,
           cadence,
           target: mergeArchiveOnFinish(current.target, inputTarget),
-          status: "active",
-          pausedAt: null,
-          nextRunAt: nextRunAt.toISOString(),
+          status: staysPaused ? "paused" : "active",
+          pausedAt: staysPaused ? current.pausedAt : null,
+          nextRunAt: staysPaused ? null : nextRunAt.toISOString(),
           expiresAt: input.expiresAt ?? null,
           maxRuns: normalizeMaxRuns(input.maxRuns),
           updatedAt: now.toISOString(),

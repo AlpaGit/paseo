@@ -1661,6 +1661,38 @@ it("CLAUDE_SECURESTORAGE_CONFIG_DIR overrides CLAUDE_CONFIG_DIR for macOS Keycha
   expect(seenServices).toContain("Claude Code-credentials");
 });
 
+it("reads the login folder CLAUDE_SECURESTORAGE_CONFIG_DIR names where there is no Keychain", async () => {
+  const home = mkdtempSync(join(tmpdir(), "claude-secure-storage-"));
+  const [settings, login] = [join(home, "settings"), join(home, "login")];
+  for (const directory of [settings, login, join(home, ".claude")]) mkdirSync(directory);
+  const pathFor = async (secureStorage: string) => {
+    const env = {
+      HOME: home,
+      CLAUDE_CONFIG_DIR: settings,
+      CLAUDE_SECURESTORAGE_CONFIG_DIR: secureStorage,
+    };
+    const accounts = await discover(
+      { kind: "session", provider: "claude", env, offline: false },
+      { platform: "linux" },
+      mockFetch(new Map()),
+    );
+    return accounts.map((account) => (account.input as UsageInput).route);
+  };
+  writeClaudeCredentials(settings, "settings-login");
+  writeClaudeCredentials(login, "chosen-login");
+  writeClaudeCredentials(join(home, ".claude"), "default-login");
+  try {
+    expect(await pathFor(login)).toEqual([
+      { store: "claude", path: join(login, ".credentials.json") },
+    ]);
+    expect(await pathFor("")).toEqual([
+      { store: "claude", path: join(home, ".claude", ".credentials.json") },
+    ]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 it("suppresses local Claude credentials for env-token overrides and wrapper commands while keeping custom CLAUDE_CONFIG_DIR profiles", async () => {
   const home = mkdtempSync(join(tmpdir(), "claude-wrapper-guard-"));
   const defaultDir = join(home, ".claude");

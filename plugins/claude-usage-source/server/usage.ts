@@ -392,7 +392,9 @@ interface ClaudeCredentialLookup extends StoreLookup {
 function claudeCredentialPath(lookup: ClaudeCredentialLookup): string {
   const home = lookup.home ?? homedir();
   const env = lookup.env ?? process.env;
-  const claudeHome = lookup.claudeHome ?? env.CLAUDE_CONFIG_DIR ?? join(home, ".claude");
+  // Set, CLAUDE_SECURESTORAGE_CONFIG_DIR alone names the login's folder; empty, the default one.
+  const configDir = env.CLAUDE_SECURESTORAGE_CONFIG_DIR ?? env.CLAUDE_CONFIG_DIR;
+  const claudeHome = lookup.claudeHome ?? (configDir || join(home, ".claude"));
   return join(claudeHome, ".credentials.json");
 }
 

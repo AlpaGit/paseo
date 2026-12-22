@@ -13,6 +13,7 @@ import type {
 import { z } from "zod";
 import { mapToolCall, mapToolCallTimeline } from "./tool-calls.js";
 import { createAntigravitySubagentObserver } from "./subagents.js";
+import { withGeminiDir } from "./gemini-dir.js";
 
 const legacySession = z.object({
   version: z.literal(1),
@@ -25,8 +26,10 @@ const systemPromptCapability = z.object({
 // agy reports an internal executor failure as assistant text framed "\n⚠ <message>\n" and still
 // ends the turn with end_turn (seen on agy 1.5.17 to 1.5.19). The framed form may follow a reply;
 // without the leading newline it only counts when it is the whole message, so quotes stay replies.
+// 1.6.2 writes a used-up plan ("You have exhausted your capacity on this model.") and a refused
+// request ("INVALID_ARGUMENT (code 400): …", "… (UNAVAILABLE (code 503): …)") the same way.
 const trailingExecutorError =
-  /\n⚠ ((?:agent executor error|failed to construct executor): [^\r\n]+)\n$/;
+  /\n⚠ ((?:agent executor error|failed to construct executor): [^\r\n]+|You have exhausted your (?:quota|capacity)[^\r\n]*|[^\r\n]*\b[A-Z_]+ \(code \d{3}\): [^\r\n]+)\n$/;
 const standaloneExecutorError =
   /^(?:⚠\ufe0f?\s*)?((?:agent executor error|failed to construct executor): [^\r\n]+)\n?$/;
 
@@ -238,6 +241,7 @@ export function createAntigravityProvider(): ProviderRegistration {
     icon: "icon.svg",
     command: ["agy", "acp"],
     acpOptions: {
+      resolveLaunch: withGeminiDir,
       // agy 1.5.14 lists thinking options for the selected model only, and none for Orchestrator.
       perModelThinkingOptions: true,
       waitForInitialCommands: true,

@@ -3099,6 +3099,31 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     };
   }
 
+  async copyConversation(input: {
+    beforeMessageId: string | null;
+  }): Promise<AgentPersistenceHandle | null> {
+    const source = this.describePersistence();
+    const capabilities = this.agentCapabilities?.sessionCapabilities;
+    const canCopy = Boolean(capabilities?.fork) && this.canResumeSession();
+    // ACP copies whole sessions only.
+    if (!source || !this.connection || !canCopy || input.beforeMessageId !== null) return null;
+    const connection = this.connection;
+    const { sessionId } = await this.runACPRequest(() =>
+      connection.unstable_forkSession({
+        sessionId: source.sessionId,
+        cwd: this.config.cwd,
+        mcpServers: this.acpMcpServers(),
+      }),
+    );
+    if (capabilities?.close) {
+      // The copy goes on in a process of its own.
+      await connection.unstable_closeSession({ sessionId }).catch((error: unknown) => {
+        this.logger.debug({ err: error, sessionId }, "ACP copied session close failed");
+      });
+    }
+    return { ...source, sessionId, nativeHandle: sessionId };
+  }
+
   async interrupt(): Promise<void> {
     if (this.activeInterrupt) {
       return this.activeInterrupt;

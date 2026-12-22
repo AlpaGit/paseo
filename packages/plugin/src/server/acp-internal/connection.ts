@@ -661,6 +661,10 @@ function beginOrderedLoad(historyLane: Promise<void>): OrderedLoad {
   return { historyLane, liveReady, releaseLive };
 }
 
+function adjustLaunch(options: RunAcpProviderOptions, launch: ProviderLaunch): ProviderLaunch {
+  return options.acpOptions?.resolveLaunch?.(launch) ?? launch;
+}
+
 class AcpRuntime {
   readonly connection: ClientSideConnection;
   agentCapabilities: AgentCapabilities = {};
@@ -759,15 +763,15 @@ class AcpRuntime {
         if (typeof value === "string") effectiveEnv[key] = value;
       }
       Object.assign(effectiveEnv, options.env);
-      effectiveLaunch = {
+      effectiveLaunch = adjustLaunch(options.options, {
         command: launch.command,
         args: [...launch.args],
         env: effectiveEnv,
-      };
-      child = spawnProcess(launch.command, launch.args, {
+      });
+      child = spawnProcess(effectiveLaunch.command, [...effectiveLaunch.args], {
         wrap: options.wrap,
         cwd: options.cwd,
-        env: effectiveEnv,
+        env: effectiveLaunch.env,
         stdio: "pipe",
       });
       spawnFailure = new Promise<never>((_resolve, reject) => child!.once("error", reject));

@@ -481,6 +481,10 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
     setThinkingOption: inner.setThinkingOption?.bind(inner),
     applyOptions: inner.applyOptions?.bind(inner),
     revertConversation: inner.revertConversation?.bind(inner),
+    copyConversation: inner.copyConversation
+      ? async (input) =>
+          mapPersistenceHandle(provider, (await inner.copyConversation?.(input)) ?? null)
+      : undefined,
     revertFiles: inner.revertFiles?.bind(inner),
     revertBoth: inner.revertBoth?.bind(inner),
     tryHandleOutOfBand: inner.tryHandleOutOfBand?.bind(inner),
@@ -499,6 +503,7 @@ function bindClientDirectMethods(inner: AgentClient) {
     getCatalogBinaryFingerprint: inner.getCatalogBinaryFingerprint?.bind(inner),
     checkAvailability: inner.checkAvailability?.bind(inner),
     getDiagnostic: inner.getDiagnostic?.bind(inner),
+    copySession: inner.copySession?.bind(inner),
   };
 }
 

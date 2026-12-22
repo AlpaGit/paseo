@@ -3723,9 +3723,11 @@ function createToolCatalog(
         ...(maxRuns === undefined ? {} : { maxRuns }),
         ...(expiresAt === undefined ? {} : { expiresAt }),
       });
+      const pausedText =
+        "The user paused this heartbeat. Your changes are saved, and it stays paused until they resume it.";
 
       return {
-        content: [],
+        content: schedule.status === "paused" ? [{ type: "text", text: pausedText }] : [],
         structuredContent: ensureValidJson(toScheduleSummary(schedule)),
       };
     },

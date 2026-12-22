@@ -7,7 +7,9 @@ import type {
 import type { WorkspaceComposerAttachment } from "@/attachments/types";
 import type { AssistantForkTarget } from "@/components/assistant-fork-menu";
 import type { ToastApi } from "@/components/toast-host";
+import { useOptionalToast } from "@/contexts/toast-context";
 import type { AgentScreenAgent } from "@/hooks/use-agent-screen-state-machine";
+import { forkSession } from "@/hooks/fork-session";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useHostFeature } from "@/runtime/host-features";
 import { generateDraftId } from "@/stores/draft-keys";
@@ -161,6 +163,7 @@ export function useForkAgent(
   const { serverId, toast, readOnly = false } = input;
   const { t } = useTranslation();
   const router = useRouter();
+  const appToast = useOptionalToast();
   const client = useSessionStore((state) => state.sessions[serverId]?.client ?? null);
   const supportsAgentForkContext = useHostFeature(serverId, "agentForkContext") && !readOnly;
   // COMPAT(projectlessWorkspaces): added in v0.22.0, remove gate after 2027-06-10.
@@ -197,6 +200,17 @@ export function useForkAgent(
         if (!workspaceId) {
           throw new Error(t("message.actions.forkMissingWorkspace"));
         }
+        const copied = await forkSession(client, agentId, boundary);
+        if (copied?.fork) {
+          navigateToWorkspace({
+            serverId,
+            workspaceId: copied.fork.workspaceId ?? workspaceId,
+            target: { kind: "agent", agentId: copied.fork.agentId },
+          });
+          return;
+        }
+        // On the app: the pane it was asked from is left for the draft.
+        if (copied?.notice) appToast?.show(copied.notice, { durationMs: 5_000 });
         const draftId = await prepareForkDraft();
         navigateToWorkspace({
           serverId,

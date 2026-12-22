@@ -62,6 +62,8 @@ export async function startPackagedWebDaemon(input: {
     ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("PASEO_"))),
     HOME: home,
     USERPROFILE: home,
+    // agy would read the user's login in the system's credential store.
+    AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
     CI: "true",
     NODE_ENV: "development",
     PASEO_NODE_ENV: "development",

@@ -10,6 +10,7 @@ import {
   windowFromUsedPct,
   type UsageSourceRegistration,
 } from "@getpaseo/plugin/server/usage";
+import { withGeminiDir } from "./gemini-dir.js";
 
 const input = z.object({ launch: z.string() }).strict();
 const response = z.object({
@@ -151,7 +152,7 @@ export class Usage {
       discover: async (scope) => {
         if (scope.kind === "session" && scope.provider !== "antigravity") return [];
         if (!scope.launch) return [];
-        const launch = scope.launch;
+        const launch = withGeminiDir(scope.launch);
         const key = accountKey(launch.env);
         const locator = hashAccountKey(JSON.stringify(launch));
         this.launches.set(locator, launch);

@@ -4367,7 +4367,7 @@ export class AgentManager {
     }
   }
 
-  private dispatchStoredAgentState(record: StoredAgentRecord): void {
+  dispatchStoredAgentState(record: StoredAgentRecord): void {
     const updatedAt = new Date(record.updatedAt);
     const attention = extractAttention(record);
     this.dispatch({
@@ -5111,7 +5111,7 @@ export class AgentManager {
     if (!record.internal) this.dispatchStoredAgentState(record);
   }
 
-  private async runLifecycleMutation<T>(agentId: string, mutation: () => Promise<T>): Promise<T> {
+  async runLifecycleMutation<T>(agentId: string, mutation: () => Promise<T>): Promise<T> {
     return this.enqueueLifecycleMutation(agentId, mutation).result;
   }
 
@@ -6750,6 +6750,17 @@ export class AgentManager {
       );
       throw error;
     }
+  }
+
+  /** See `AgentSession.copyConversation`. The agent must be loaded; it is left as it was. */
+  async copyConversation(
+    agentId: string,
+    options: { beforeMessageId: string | null },
+  ): Promise<AgentPersistenceHandle | null> {
+    const { session } = await this.ensureInteractiveSession(agentId);
+    const before = options.beforeMessageId;
+    const beforeMessageId = before && (await this.resolveRewindTarget(agentId, before));
+    return (await session.copyConversation?.({ beforeMessageId })) ?? null;
   }
 
   /**

@@ -1,0 +1,28 @@
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { contributeAccounts } from "./server/accounts/feature.js";
+import { contributeDecisions } from "./server/decisions/feature.js";
+import { contributeFork } from "./server/fork/feature.js";
+import { contributeDiscord } from "./server/discord/feature.js";
+import { contributeHistory } from "./server/history/feature.js";
+import { contributeImport } from "./server/import/feature.js";
+import { contributeSkills } from "./server/skills/feature.js";
+import { contributeStart } from "./server/start.js";
+
+/** One line per feature. A feature owns its folder in server/, client/ and shared/. */
+const features = [
+  contributeAccounts,
+  contributeDecisions,
+  contributeFork,
+  contributeHistory,
+  contributeDiscord,
+  contributeImport,
+  contributeSkills,
+  contributeStart,
+];
+
+export default function contribute(server: PluginServerContext) {
+  const cleanups = features.map((feature) => feature(server));
+  return async () => {
+    await Promise.all(cleanups.map((cleanup) => cleanup()));
+  };
+}

@@ -242,6 +242,8 @@ export async function startIsolatedHostDaemon(
       env: {
         ...withDisabledE2ESpeechEnv(process.env),
         ...options.environment,
+        // agy would read the user's login in the system's credential store.
+        AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
         PASEO_HOME: paseoHome,
         PASEO_SERVER_ID: serverId,
         PASEO_LISTEN: `127.0.0.1:${port}`,

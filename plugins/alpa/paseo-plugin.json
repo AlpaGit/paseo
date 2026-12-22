@@ -1,0 +1,6 @@
+{
+  "id": "alpa",
+  "name": "Alpa",
+  "description": "What our fork adds to Paseo. One folder per feature.",
+  "requirements": { "paseo": ">=0.22.3" }
+}

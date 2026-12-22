@@ -942,6 +942,13 @@ export interface AgentSession {
    */
   revertConversation?(input: { messageId: string }): Promise<ConversationRewindResult | void>;
   revertFiles?(input: { messageId: string }): Promise<void>;
+  /**
+   * Copies the native session as it is on disk, a running turn included, and leaves this one as it
+   * was. With `beforeMessageId` the copy stops before that prompt. Null when it cannot be copied.
+   */
+  copyConversation?(input: {
+    beforeMessageId: string | null;
+  }): Promise<AgentPersistenceHandle | null>;
   /** `revertConversation` plus file changes, with the same outcome contract. */
   revertBoth?(input: { messageId: string }): Promise<ConversationRewindResult | void>;
   /**
@@ -1141,6 +1148,11 @@ export interface AgentClient {
    * Called before Paseo clears its archived flag so provider resume can succeed.
    */
   unarchiveNativeSession?(handle: AgentPersistenceHandle): Promise<void>;
+  /**
+   * Copies a session no agent of Paseo's has opened, and leaves it as it was: another app may be
+   * writing to it. Null when it is not there any more.
+   */
+  copySession?(input: { sessionId: string; cwd: string }): Promise<AgentPersistenceHandle | null>;
   /**
    * Release any provider-owned resources held by this client (background
    * processes, sockets, cached subprocesses, etc.). Called when the daemon

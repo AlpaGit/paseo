@@ -5970,6 +5970,64 @@ export class CodexAppServerAgentSession implements AgentSession {
       : null;
   }
 
+  async copyConversation(input: {
+    beforeMessageId: string | null;
+  }): Promise<AgentPersistenceHandle | null> {
+    const source = this.describePersistence();
+    if (!source) return null;
+    let beforeTurnId: string | null = null;
+    if (input.beforeMessageId !== null) {
+      await this.ensureHistoryIndexed();
+      const turns = this.codexUserMessageTurns();
+      const target = turns.resolve(input.beforeMessageId);
+      const previous = target && turns.list()[target.index - 1];
+      // Codex cuts between turns only, and before 0.156 cannot cut while it forks.
+      if (!target?.turnId || previous?.turnId === target.turnId || this.threadRollbackAvailable) {
+        return null;
+      }
+      beforeTurnId = target.turnId;
+    }
+    // The app server that forks a thread keeps its writer, so one that ends right after does it.
+    const { client } = await codexAppServerStartup.start({
+      stateDirKey: codexStartupStateDirKey(this.harnessEnvironment),
+      spawn: this.spawnAppServer,
+      createClient: (child) =>
+        new CodexAppServerClient(child, this.logger, () => this.traceContext()),
+      initializeParams: buildCodexAppServerInitializeParams(),
+      logger: this.logger,
+      signal: this.startupAbort.signal,
+    });
+    try {
+      const config = this.buildCodexInnerConfig();
+      const developerInstructions = this.threadDeveloperInstructions();
+      const { thread } = await forkCodexThread(client, {
+        threadId: source.sessionId,
+        beforeTurnId,
+        cwd: this.config.cwd,
+        model: this.config.model ?? null,
+        serviceTier: this.serviceTier,
+        ...(config ? { config } : {}),
+        ...(developerInstructions ? { developerInstructions } : {}),
+        excludeTurns: true,
+        persistExtendedHistory: true,
+      });
+      // Questions still open and the instruction receipt belong to the source thread.
+      const {
+        asyncQuestions: _questions,
+        paseoInstructionReceipt: _receipt,
+        ...metadata
+      } = source.metadata;
+      return {
+        provider: source.provider,
+        sessionId: thread.id,
+        nativeHandle: thread.id,
+        metadata: { ...metadata, threadId: thread.id },
+      };
+    } finally {
+      await client.dispose();
+    }
+  }
+
   async revertConversation(input: { messageId: string }): Promise<ConversationRewindResult> {
     let threadBefore: string | null;
     let client: CodexAppServerClient;
@@ -9503,6 +9561,27 @@ export class CodexAppServerAgentClient implements AgentClient {
 
   async unarchiveNativeSession(handle: AgentPersistenceHandle): Promise<void> {
     await this.updateNativeThreadArchiveState(handle, "restore");
+  }
+
+  /** Forked without being resumed: Codex gives a thread one writer, which another app may be. */
+  async copySession(input: { sessionId: string; cwd: string }): Promise<AgentPersistenceHandle> {
+    const client = await this.startAppServer();
+    try {
+      const { thread } = await forkCodexThread(client, {
+        threadId: input.sessionId,
+        cwd: input.cwd,
+        excludeTurns: true,
+        persistExtendedHistory: true,
+      });
+      return {
+        provider: CODEX_PROVIDER,
+        sessionId: thread.id,
+        nativeHandle: thread.id,
+        metadata: { cwd: input.cwd, threadId: thread.id },
+      };
+    } finally {
+      await client.dispose();
+    }
   }
 
   private async updateNativeThreadArchiveState(

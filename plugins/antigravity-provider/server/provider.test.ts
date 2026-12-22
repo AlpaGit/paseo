@@ -1689,6 +1689,29 @@ it.each([
     expected: { state: "failed", error: { message: "agent executor error: execution failed" } },
   },
   {
+    scenario: "a used-up plan",
+    chunks: [
+      "\n⚠ You have exhausted your capacity on this model. Your quota will reset after 2h13m5s.\n",
+    ],
+    stopReason: "end_turn",
+    expected: {
+      state: "failed",
+      error: {
+        message:
+          "You have exhausted your capacity on this model. Your quota will reset after 2h13m5s.",
+      },
+    },
+  },
+  {
+    scenario: "a refused request",
+    chunks: ["\n⚠ INVALID_ARGUMENT (code 400): Corrupted thought signature.\n"],
+    stopReason: "end_turn",
+    expected: {
+      state: "failed",
+      error: { message: "INVALID_ARGUMENT (code 400): Corrupted thought signature." },
+    },
+  },
+  {
     scenario: "a quoted error that starts its own chunk mid-line",
     chunks: ["The log said ", "⚠ agent executor error: example only"],
     stopReason: "end_turn",

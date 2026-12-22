@@ -271,6 +271,9 @@ import {
   parseServiceTunnelExposureId,
   TunnelManager,
 } from "./tunnels/index.js";
+import { exposeForkHost } from "./plugins/builtin/alpa-fork.js";
+import { exposeAlpaHost, startAlpa } from "./plugins/builtin/alpa-host.js";
+import { exposeImportHost } from "./plugins/builtin/alpa-import.js";
 import { BuiltinPluginLoader } from "./plugins/builtin/index.js";
 import { ManagedPluginSources } from "./plugins/managed-source.js";
 import { ProjectIconStore } from "../utils/project-custom-icon.js";
@@ -791,6 +794,12 @@ async function assemblePaseoDaemon({
         logger.error({ err: stopError }, "Failed to stop daemon after required plugin failure");
       });
     },
+  });
+  exposeAlpaHost({
+    isUsageEnabled: () => daemonConfigStore.get().usage?.enabled !== false,
+    resolveScope: (target) => providerSnapshotManager.resolveTargetUsageScope(target),
+    resolveReports: (scopes, options) => pluginRuntime.resolveTargetUsageReports(scopes, options),
+    fetchReports: (reportIds) => pluginRuntime.listUsageReports({ reportIds, forceRefresh: true }),
   });
 
   const serverId = getOrCreateServerId(config.paseoHome, { logger });
@@ -1727,6 +1736,19 @@ async function assemblePaseoDaemon({
   });
 
   agentManager.setAwaitedAgents(agentSubscriptions);
+  exposeForkHost({ agentManager, agentStorage, agentSubscriptions, createAgent, logger });
+  exposeImportHost({
+    agentManager,
+    agentStorage,
+    timeline,
+    projectRegistry,
+    workspaceRegistry,
+    workspaceProvisioning,
+    scheduleService,
+    getClient: (provider) =>
+      providerSnapshotManager.getAgentManagerProviderState().clients[provider],
+    logger,
+  });
   agentManager.setAgentDetachedCallback(async (agentId) => {
     await agentSubscriptions
       .onAgentDetached(agentId)
@@ -2357,6 +2379,7 @@ async function assemblePaseoDaemon({
             // Restore PR watches before subscriptions evaluate whether targets have settled.
             await changeRequestWatches.start();
             await agentSubscriptions.start();
+            await startAlpa(pluginRuntime, (err) => logger.debug({ err }, "alpa is not running"));
             await mcpServer.start().catch((error) => {
               logger.error({ err: error }, "MCP Server failed to start");
             });

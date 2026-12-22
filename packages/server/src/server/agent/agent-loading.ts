@@ -3,6 +3,7 @@ import type { Logger } from "pino";
 import type { AgentProvider } from "./agent-sdk-types.js";
 import type { AgentManager, ManagedAgent } from "./agent-manager.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
+import { beforeStoredAgentOpens } from "../plugins/builtin/alpa-open.js";
 import {
   buildConfigOverrides,
   extractAttention,
@@ -130,6 +131,7 @@ export async function ensureAgentLoaded(
 
   const initPromise = (async () => {
     await deps.agentManager.reconcilePendingProviderSwitch?.(agentId);
+    if (deps.purpose !== "history") await beforeStoredAgentOpens(agentId);
     const record = await requireLoadableRecord(agentId, deps);
     const validProviders = deps.validProviders ?? deps.agentManager.getRegisteredProviderIds();
     const handle = toAgentPersistenceHandle(validProviders, record.persistence);

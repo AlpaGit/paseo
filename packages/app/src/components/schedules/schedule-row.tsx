@@ -1,4 +1,5 @@
 import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
+import MessageSquare from "lucide-react-native/icons/message-square";
 import Pause from "lucide-react-native/icons/pause";
 import Pencil from "lucide-react-native/icons/pencil";
 import Play from "lucide-react-native/icons/play";
@@ -22,17 +23,15 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { settingsStyles } from "@/styles/settings";
 import type { Theme } from "@/styles/theme";
 import type { ScheduleDerivedState } from "@/schedules/schedule-derivation";
-import {
-  formatCadence,
-  formatNextRun,
-  resolveScheduleTitle,
-  scheduleProductName,
-} from "@/utils/schedule-format";
+import { formatHeartbeatRunTime } from "@/schedules/agent-heartbeats";
+import { formatCadence, resolveScheduleTitle } from "@/utils/schedule-format";
+import { rowWords } from "./row-words";
 import { useTimeAgo } from "@/hooks/use-time-ago";
 import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
 
 // Themed lucide wrappers — module-scope so only the icon re-renders on theme
 // change (never call useUnistyles in render). See docs/unistyles.md.
+const ThemedMessageSquare = withUnistyles(MessageSquare);
 const ThemedPencil = withUnistyles(Pencil);
 const ThemedPause = withUnistyles(Pause);
 const ThemedPlay = withUnistyles(Play);
@@ -57,6 +56,8 @@ export interface ScheduleRowPending {
 }
 
 export interface ScheduleRowActions {
+  /** Opens the chat a heartbeat wakes; absent when there is none to open. */
+  onOpenChat?: () => void;
   onEdit: () => void;
   onPause: () => void;
   onResume: () => void;
@@ -81,27 +82,16 @@ interface ScheduleRowProps extends ScheduleRowActions {
   isFirst: boolean;
 }
 
-function stateBadge(state: ScheduleDerivedState): {
-  label: string;
-  variant: "success" | "error" | "muted";
-} {
-  switch (state) {
-    case "active":
-      return { label: "Active", variant: "success" };
-    case "paused":
-      return { label: "Paused", variant: "muted" };
-    case "expired":
-      return { label: "Expired", variant: "muted" };
-    case "finished":
-      return { label: "Finished", variant: "muted" };
-    case "targetGone":
-      return { label: "Target gone", variant: "error" };
-  }
-}
+const STATE_VARIANTS = {
+  active: "success",
+  paused: "muted",
+  expired: "muted",
+  finished: "muted",
+  targetGone: "error",
+} as const satisfies Record<ScheduleDerivedState, string>;
 
-// Meta reads left-to-right as identity → history → future: how often, when it
-// was created, when it last ran, and (only while it can still run) when it runs
-// next. Status lives on the badge, never repeated here.
+// Meta reads left-to-right as future, identity, history: (only while it can still
+// run) when it runs next, how often, when it was created, and when it last ran. Status lives on the badge, never repeated here.
 function buildMeta(input: {
   schedule: ScheduleSummary;
   state: ScheduleDerivedState;
@@ -111,16 +101,15 @@ function buildMeta(input: {
   singleHost: boolean;
 }): string {
   const { schedule, state, serverName, singleHost } = input;
+  const words = rowWords(schedule);
   const parts = [
     formatCadence(schedule.cadence),
-    `Created ${input.createdAgo}`,
-    schedule.lastRunAt ? `Last run ${input.lastRunAgo}` : "Never run",
+    words.created(schedule.createdAt, input.createdAgo),
+    schedule.lastRunAt ? words.lastRun(schedule.lastRunAt, input.lastRunAgo) : words.neverRun,
   ];
-  if (state === "active") {
-    const next = formatNextRun(schedule.nextRunAt);
-    if (next) {
-      parts.push(`Next run ${next}`);
-    }
+  if (state === "active" && schedule.nextRunAt) {
+    // When it runs next is what the list is read for: it comes first, before the line is cut.
+    parts.unshift(words.nextRun(formatHeartbeatRunTime(new Date(schedule.nextRunAt))));
   }
   if (serverName && !singleHost) {
     parts.unshift(serverName);
@@ -184,6 +173,7 @@ export function ScheduleRow({
   singleHost,
   pending,
   isFirst,
+  onOpenChat,
   onEdit,
   onPause,
   onResume,
@@ -196,9 +186,8 @@ export function ScheduleRow({
   const handlePointerLeave = useCallback(() => setIsHovered(false), []);
 
   const title = resolveScheduleTitle(schedule);
-  const productName = scheduleProductName(schedule);
-  const badge = stateBadge(state);
-  const canRun = schedule.target.type === "new-agent" && (state === "active" || state === "paused");
+  const words = rowWords(schedule);
+  const canRun = state === "active" || state === "paused";
 
   const rowStyle = useCallback(
     ({ pressed }: PressableStateCallbackType) => [
@@ -220,7 +209,7 @@ export function ScheduleRow({
         style={rowStyle}
         onPress={onEdit}
         accessibilityRole="button"
-        accessibilityLabel={`Edit ${productName.toLowerCase()} ${title}`}
+        accessibilityLabel={`${words.edit} ${title}`}
         testID={`schedule-row-${schedule.id}`}
       >
         <View style={styles.main}>
@@ -244,11 +233,12 @@ export function ScheduleRow({
         </View>
 
         <View style={styles.trailing}>
-          <StatusBadge label={badge.label} variant={badge.variant} />
+          <StatusBadge label={words.states[state]} variant={STATE_VARIANTS[state]} />
           <ScheduleKebabMenu
             schedule={schedule}
             canRun={canRun}
             pending={pending}
+            onOpenChat={onOpenChat}
             onEdit={onEdit}
             onPause={onPause}
             onResume={onResume}
@@ -261,6 +251,7 @@ export function ScheduleRow({
   );
 }
 
+const openChatLeading = <ThemedMessageSquare size={MENU_ICON_SIZE} uniProps={mutedColorMapping} />;
 const editLeading = <ThemedPencil size={MENU_ICON_SIZE} uniProps={mutedColorMapping} />;
 const pauseLeading = <ThemedPause size={MENU_ICON_SIZE} uniProps={mutedColorMapping} />;
 const resumeLeading = <ThemedPlay size={MENU_ICON_SIZE} uniProps={mutedColorMapping} />;
@@ -276,11 +267,8 @@ function ScheduleExecutionMenuItems({
   onRunNow,
 }: Pick<ScheduleRowProps, "schedule" | "pending" | "onPause" | "onResume" | "onRunNow"> & {
   canRun: boolean;
-}): ReactElement | null {
-  if (schedule.target.type === "agent") {
-    return null;
-  }
-
+}): ReactElement {
+  const words = rowWords(schedule);
   let cadenceAction: ReactElement;
   if (schedule.status === "paused") {
     cadenceAction = (
@@ -288,11 +276,11 @@ function ScheduleExecutionMenuItems({
         leading={resumeLeading}
         disabled={!canRun}
         status={pending?.resume ? "pending" : "idle"}
-        pendingLabel="Resuming..."
+        pendingLabel={words.resuming}
         onSelect={onResume}
         testID={`schedule-menu-resume-${schedule.id}`}
       >
-        Resume schedule
+        {words.resume}
       </DropdownMenuItem>
     );
   } else {
@@ -301,11 +289,11 @@ function ScheduleExecutionMenuItems({
         leading={pauseLeading}
         disabled={schedule.status === "completed" || !canRun}
         status={pending?.pause ? "pending" : "idle"}
-        pendingLabel="Pausing..."
+        pendingLabel={words.pausing}
         onSelect={onPause}
         testID={`schedule-menu-pause-${schedule.id}`}
       >
-        Pause schedule
+        {words.pause}
       </DropdownMenuItem>
     );
   }
@@ -317,11 +305,11 @@ function ScheduleExecutionMenuItems({
         leading={runLeading}
         disabled={!canRun}
         status={pending?.runNow ? "pending" : "idle"}
-        pendingLabel="Starting..."
+        pendingLabel={words.starting}
         onSelect={onRunNow}
         testID={`schedule-menu-run-${schedule.id}`}
       >
-        Run now
+        {words.runNow}
       </DropdownMenuItem>
     </>
   );
@@ -340,6 +328,7 @@ function ScheduleKebabMenu({
   schedule,
   canRun,
   pending,
+  onOpenChat,
   onEdit,
   onPause,
   onResume,
@@ -347,30 +336,45 @@ function ScheduleKebabMenu({
   onDelete,
 }: Pick<
   ScheduleRowProps,
-  "schedule" | "pending" | "onEdit" | "onPause" | "onResume" | "onRunNow" | "onDelete"
+  | "schedule"
+  | "pending"
+  | "onOpenChat"
+  | "onEdit"
+  | "onPause"
+  | "onResume"
+  | "onRunNow"
+  | "onDelete"
 > & {
   canRun: boolean;
 }): ReactElement {
-  const productName = scheduleProductName(schedule);
-  const productNameLower = productName.toLowerCase();
+  const words = rowWords(schedule);
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
         hitSlop={8}
         style={kebabTriggerStyle}
         accessibilityRole={isNative ? "button" : undefined}
-        accessibilityLabel={`${productName} actions`}
+        accessibilityLabel={words.actions}
         testID={`schedule-kebab-${schedule.id}`}
       >
         {renderKebabTriggerIcon}
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" width={220}>
+      <DropdownMenuContent align="end" width={240}>
+        {onOpenChat ? (
+          <DropdownMenuItem
+            leading={openChatLeading}
+            onSelect={onOpenChat}
+            testID={`schedule-menu-open-${schedule.id}`}
+          >
+            {words.openChat}
+          </DropdownMenuItem>
+        ) : null}
         <DropdownMenuItem
           leading={editLeading}
           onSelect={onEdit}
           testID={`schedule-menu-edit-${schedule.id}`}
         >
-          Edit {productNameLower}
+          {words.edit}
         </DropdownMenuItem>
         <ScheduleExecutionMenuItems
           schedule={schedule}
@@ -385,11 +389,11 @@ function ScheduleKebabMenu({
           leading={deleteLeading}
           destructive
           status={pending?.delete ? "pending" : "idle"}
-          pendingLabel="Deleting..."
+          pendingLabel={words.removing}
           onSelect={onDelete}
           testID={`schedule-menu-delete-${schedule.id}`}
         >
-          Delete {productNameLower}
+          {words.remove}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

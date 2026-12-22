@@ -8,7 +8,10 @@ import type { AggregatedSchedule } from "@/hooks/use-schedules";
 import type { ScheduleDerivedState } from "@/schedules/schedule-derivation";
 import { settingsStyles } from "@/styles/settings";
 import { confirmDialog } from "@/utils/confirm-dialog";
-import { resolveScheduleTitle, scheduleProductName } from "@/utils/schedule-format";
+import { useToast } from "@/contexts/toast-context";
+import { navigateToAgent } from "@/utils/navigate-to-agent";
+import { resolveScheduleTitle } from "@/utils/schedule-format";
+import { rowWords } from "./row-words";
 
 /** A schedule plus the client-derived fields the row renders. */
 export interface ScheduleRowView {
@@ -80,6 +83,9 @@ function SchedulesTableRow({
   const { id, serverId } = schedule;
   const mutations = useScheduleMutations({ serverId });
   const [pending, setPending] = useState<ScheduleRowPending>(NO_PENDING);
+  const toast = useToast();
+  const chatId = schedule.target.type === "agent" ? schedule.target.agentId : null;
+  const canOpenChat = chatId !== null && row.state !== "targetGone";
 
   const runAction = useCallback(
     async (key: keyof ScheduleRowPending, action: () => Promise<void>): Promise<void> => {
@@ -87,8 +93,8 @@ function SchedulesTableRow({
       try {
         await action();
       } catch {
-        // Mutations roll back their own optimistic cache writes on error and
-        // re-fetch on settle; surfacing per-row toasts here is out of scope.
+        // Mutations roll back their own optimistic cache writes on error and re-fetch on settle.
+        toast.error(rowWords(schedule).failed);
       } finally {
         setPending((current) => {
           const next = { ...current };
@@ -97,8 +103,12 @@ function SchedulesTableRow({
         });
       }
     },
-    [],
+    [schedule, toast],
   );
+
+  const handleOpenChat = useCallback(() => {
+    if (chatId) navigateToAgent({ serverId, agentId: chatId });
+  }, [chatId, serverId]);
 
   const handleEdit = useCallback(() => {
     onEditSchedule(schedule);
@@ -118,11 +128,11 @@ function SchedulesTableRow({
 
   const handleDelete = useCallback(() => {
     void (async () => {
-      const productName = scheduleProductName(schedule);
+      const words = rowWords(schedule);
       const confirmed = await confirmDialog({
-        title: `Delete ${productName.toLowerCase()}`,
-        message: `Delete "${resolveScheduleTitle(schedule)}"? This cannot be undone.`,
-        confirmLabel: "Delete",
+        title: words.remove,
+        message: words.removeMessage(resolveScheduleTitle(schedule)),
+        confirmLabel: words.removeConfirm,
         destructive: true,
       });
       if (!confirmed) {
@@ -143,6 +153,7 @@ function SchedulesTableRow({
       singleHost={row.singleHost}
       isFirst={isFirst}
       pending={pending}
+      onOpenChat={canOpenChat ? handleOpenChat : undefined}
       onEdit={handleEdit}
       onPause={handlePause}
       onResume={handleResume}

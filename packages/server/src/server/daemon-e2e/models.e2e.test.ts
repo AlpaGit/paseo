@@ -110,9 +110,10 @@ describe("daemon E2E", () => {
 });
 
 test("Antigravity creates an agent and answers a prompt with real agy", async ({ skip }) => {
-  const command = await findExecutable(process.env.AGY_COMMAND ?? "agy");
+  // Only when asked: agy answers on the login of the system's credential store, whatever the home.
+  const command = process.env.AGY_COMMAND ? await findExecutable(process.env.AGY_COMMAND) : null;
   if (command === null) {
-    skip("agy is not resolvable");
+    skip("AGY_COMMAND does not name an agy");
     return;
   }
   const cwd = await mkdtemp(path.join(os.tmpdir(), "paseo-antigravity-e2e-"));

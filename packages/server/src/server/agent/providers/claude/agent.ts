@@ -1,4 +1,4 @@
-import { setImmediate } from "node:timers/promises";
+import { setImmediate, setTimeout as setTimeoutPromise } from "node:timers/promises";
 import { ClaudeResultMeter } from "./metrics.js";
 import { ClaudeRuntimeSafety } from "./runtime-safety.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
@@ -108,6 +108,7 @@ import {
   revertClaudeFiles,
   type ClaudeRewindSdk,
 } from "./rewind.js";
+import { copyClaudeTranscript, TRANSCRIPT_WRITE_DELAY_MS } from "./copy-transcript.js";
 import { normalizeProviderReplayTimestamp } from "../../provider-history-timestamps.js";
 import { claudeConfigDir, claudeProjectDirSync, claudeTranscriptPath } from "./project-dir.js";
 import {
@@ -2012,6 +2013,22 @@ export class ClaudeAgentClient implements AgentClient {
     }
   }
 
+  async copySession(input: {
+    sessionId: string;
+    cwd: string;
+  }): Promise<AgentPersistenceHandle | null> {
+    const configDir = claudeConfigDir(this.buildProviderEnv());
+    const transcript = await claudeTranscriptPath({ ...input, configDir });
+    if (!fs.existsSync(transcript)) return null;
+    const sessionId = await copyClaudeTranscript(transcript, null);
+    return {
+      provider: "claude",
+      sessionId,
+      nativeHandle: sessionId,
+      metadata: { cwd: input.cwd },
+    };
+  }
+
   async getCatalogCacheKey(_options: FetchCatalogOptions): Promise<string> {
     // This client discovers through host configuration, independent of project cwd.
     return "host";
@@ -3774,6 +3791,29 @@ class ClaudeAgentSession implements AgentSession {
       this.logger.warn({ err: failure }, "Claude rewound the conversation but failed afterwards");
     }
     return target.cut;
+  }
+
+  async copyConversation(input: {
+    beforeMessageId: string | null;
+  }): Promise<AgentPersistenceHandle | null> {
+    const source = this.describePersistence();
+    const transcript = source && (await this.resolveHistoryPath(source.sessionId));
+    if (!source || !transcript) return null;
+    if (this.activeForegroundTurnId || this.autonomousTurn) {
+      await setTimeoutPromise(TRANSCRIPT_WRITE_DELAY_MS);
+    }
+    const sessionId = await copyClaudeTranscript(transcript, input.beforeMessageId);
+    // The copied transcript holds Claude Code's prompt record too.
+    const receipt = this.promptSnapshot;
+    return {
+      ...source,
+      sessionId,
+      nativeHandle: sessionId,
+      metadata: {
+        ...source.metadata,
+        ...(receipt ? { claudePromptSnapshot: { ...receipt, sessionId } } : {}),
+      },
+    };
   }
 
   async revertFiles(input: { messageId: string }): Promise<void> {

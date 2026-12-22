@@ -3803,7 +3803,6 @@ describe("ScheduleService", () => {
     now = new Date("2026-01-01T00:01:00.000Z");
     await service.tick();
     expect((await service.inspect(first.id)).runs).toHaveLength(1);
-    await service.pause(first.id);
 
     now = new Date("2026-01-01T00:02:00.000Z");
     const second = await service.createOrReplace({
@@ -3821,6 +3820,49 @@ describe("ScheduleService", () => {
     expect(second.createdAt).toBe(first.createdAt);
     expect(second.runs).toHaveLength(1);
     expect(await service.list()).toHaveLength(1);
+  });
+
+  test("a heartbeat the user paused stays paused when its agent sets it again, and resumes at its next time", async () => {
+    let runs = 0;
+    const createService = () =>
+      createScheduleService({
+        paseoHome: tempDir,
+        logger: createTestLogger(),
+        agentManager: new AgentManager({ logger: createTestLogger() }),
+        agentStorage,
+        providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+        now: () => now,
+        runner: async () => {
+          runs += 1;
+          return { agentId: null, output: "ok" };
+        },
+      });
+    const heartbeat = {
+      name: "watch the build",
+      prompt: "watch the build",
+      cadence: { type: "cron", expression: "0 * * * *" },
+      target: { type: "agent", agentId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" },
+    } as const;
+    const first = await createService().createOrReplace(heartbeat);
+    now = new Date("2026-01-01T00:10:00.000Z");
+    await createService().pause(first.id);
+
+    const restarted = createService();
+    const again = await restarted.createOrReplace({ ...heartbeat, prompt: "watch it closely" });
+    expect(again).toMatchObject({
+      id: first.id,
+      status: "paused",
+      pausedAt: "2026-01-01T00:10:00.000Z",
+      nextRunAt: null,
+      prompt: "watch it closely",
+    });
+
+    now = new Date("2026-01-01T03:30:00.000Z");
+    await restarted.tick();
+    const resumed = await restarted.resume(first.id);
+    await restarted.tick();
+    expect(resumed.nextRunAt).toBe("2026-01-01T04:00:00.000Z");
+    expect(runs).toBe(0);
   });
 
   test("createOrReplace preserves an existing cron timezone when replacement omits timezone", async () => {
