@@ -9,7 +9,15 @@
 // Everything happens in a new folder. The branch and the version to start change last, together, and
 // only for a version that was built and checked. The daemon at work goes on: the next start changes.
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statfsSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
@@ -20,7 +28,6 @@ import {
   versionsFolder,
 } from "./versions.mjs";
 
-const BRANCH = "alpa";
 const CI_RUNS =
   "https://api.github.com/repos/getpaseo/paseo/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1";
 
@@ -43,11 +50,12 @@ function succeeds(cwd, ...args) {
 
 const short = (commit) => commit.slice(0, 9);
 
-/** The folder our branch is checked out in, null when it is in none. */
-function branchFolder(repo) {
-  const blocks = git(repo, "worktree", "list", "--porcelain").split("\n\n");
-  const block = blocks.find((text) => text.includes(`\nbranch refs/heads/${BRANCH}`));
-  return block ? path.resolve(block.split("\n")[0].slice("worktree ".length)) : null;
+/** Our branch: the one checked out in the folder we work in, where this runs from. */
+function branchOf(repo) {
+  const branch = git(repo, "branch", "--show-current");
+  if (!branch || branch === "main")
+    throw new Stop(`${repo} is not on our branch. Run this from the folder we work in.`);
+  return branch;
 }
 
 /** Paseo's own typecheck installs this example, and npm rewrites both files each time. */
@@ -67,28 +75,22 @@ const uncommitted = (folder) =>
 
 /** Moving the branch rewrites the files of its folder: work that is not committed there would be lost. */
 function requireCommitted(repo) {
-  const folder = branchFolder(repo);
-  if (!folder) return;
-  const changed = uncommitted(folder);
-  if (changed)
-    throw new Stop(`Work is not committed in ${folder}. Commit it on ${BRANCH} first:\n${changed}`);
+  const changed = uncommitted(repo);
+  if (changed) throw new Stop(`Work is not committed in ${repo}. Commit it first:\n${changed}`);
 }
 
 function moveBranch(repo, { from, to }) {
-  const now = git(repo, "rev-parse", BRANCH);
+  const now = git(repo, "rev-parse", "HEAD");
   // Already there when a stop came between the branch and the version.
   if (now === to) return;
   requireCommitted(repo);
   if (now !== from)
     throw new Stop(
-      `${BRANCH} moved meanwhile. Start again: the new commits are not in this version.`,
+      `${branchOf(repo)} moved meanwhile. Start again: the new commits are not in this version.`,
     );
-  const folder = branchFolder(repo);
-  if (folder) {
-    const rewritten = git(folder, "diff", "--name-only", "HEAD", "--", ...REWRITTEN);
-    if (rewritten) git(folder, "checkout", "HEAD", "--", ...rewritten.split("\n"));
-    git(folder, "merge", "--ff-only", to);
-  } else git(repo, "update-ref", `refs/heads/${BRANCH}`, to, from);
+  const rewritten = git(repo, "diff", "--name-only", "HEAD", "--", ...REWRITTEN);
+  if (rewritten) git(repo, "checkout", "HEAD", "--", ...rewritten.split("\n"));
+  git(repo, "merge", "--ff-only", to);
 }
 
 /** What an unfinished version is for: enough to go on with it. Absent once it is in use. */
@@ -120,14 +122,15 @@ function removeOld({ repo, folder, keep }) {
  * its own. `build` and `check` throw to stop it.
  */
 export async function makeVersion({ repo, folder, upstream, build, check, log, home }) {
+  const branch = branchOf(repo);
   requireCommitted(repo);
   if (readPlan(folder))
     throw new Stop(
       `A version is unfinished: ${readPlan(folder).root}. Repair it and run --continue, or delete ${planFile(folder)}.`,
     );
-  const ours = git(repo, "rev-parse", BRANCH);
+  const ours = git(repo, "rev-parse", "HEAD");
   if (upstream && succeeds(repo, "merge-base", "--is-ancestor", upstream, ours)) {
-    log(`Already up to date: ${BRANCH} contains ${short(upstream)}.`);
+    log(`Already up to date: ${branch} contains ${short(upstream)}.`);
     return null;
   }
   const inUse = [currentVersion(folder), runningVersion(home)];
@@ -142,7 +145,7 @@ export async function makeVersion({ repo, folder, upstream, build, check, log, h
   git(repo, "worktree", "add", "--detach", root, ours);
   writeFileSync(planFile(folder), JSON.stringify({ root, ours, upstream }));
   if (upstream) {
-    log(`Merging ${short(upstream)} into ${BRANCH}...`);
+    log(`Merging ${short(upstream)} into ${branch}...`);
     // What a merge taught once is applied again to the same conflict.
     const learnt = ["-c", "rerere.enabled=true", "-c", "rerere.autoupdate=true"];
     const message = `Merge Paseo main ${short(upstream)}`;
@@ -217,6 +220,29 @@ export function goBack({ folder, home, data, log }) {
   return root;
 }
 
+/** What a version takes while it is made, and what must stay free for everything else. */
+const ROOM = 8 * 1024 ** 3;
+function requireRoom(folder) {
+  const { bavail, bsize } = statfsSync(path.dirname(folder));
+  const free = bavail * bsize;
+  if (free < ROOM)
+    throw new Stop(
+      `${(free / 1024 ** 3).toFixed(1)} GB free: a version needs ${ROOM / 1024 ** 3} GB while it is made.`,
+    );
+}
+
+/** Half of a version only serves to build the app: phones' graphics, and the bundler's packages. */
+function slim(root) {
+  const modules = path.join(root, "node_modules");
+  const phones = readdirSync(modules).filter((name) => name.startsWith("react-native-skia-"));
+  for (const folder of [
+    ...phones.map((name) => path.join(modules, name)),
+    path.join(root, "packages/app/node_modules"),
+    path.join(root, "packages/website/node_modules"),
+  ])
+    rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+}
+
 async function newestGreenCommit() {
   const response = await fetch(CI_RUNS, { headers: { "user-agent": "update-check" } });
   if (!response.ok)
@@ -265,6 +291,7 @@ async function main() {
     home,
     log,
     build(root) {
+      requireRoom(folder);
       run("npm ci", "npm ci --no-audit --no-fund", root);
       run("build server", "npm run build:server", root);
       run("build web app", "npm run build:daemon-web-ui", root);
@@ -273,6 +300,8 @@ async function main() {
     check(root) {
       run("typecheck", "npm run typecheck", root);
       run("tests", "node scripts/alpa/check.mjs", root);
+      // Before the trial, which shows that nothing needed is gone.
+      slim(root);
       run("window trial", "node scripts/alpa/test/desktop.mjs", root);
     },
   };

@@ -40,6 +40,10 @@ if (args[0] === "auth" && args[1] === "login") {
   converse();
 }
 
+function textOf({ message: { content } }) {
+  return typeof content === "string" ? content : content.map(({ text = "" }) => text).join("");
+}
+
 function converse() {
   const login = JSON.parse(readFileSync(path.join(loginDir, ".credentials.json"), "utf8"))
     .claudeAiOauth.accessToken;
@@ -66,8 +70,21 @@ function converse() {
   const model = option("--model") ?? "claude-opus-5-6";
 
   const asked = new Map();
+  const calls = new Map();
+  /** One of Paseo's own tools, reached as Claude Code reaches it. */
+  async function mcp(method, params) {
+    const requestId = randomUUID();
+    const message = { jsonrpc: "2.0", id: randomUUID(), method, params };
+    const answer = new Promise((resolve) => calls.set(requestId, resolve));
+    send({
+      type: "control_request",
+      request_id: requestId,
+      request: { subtype: "mcp_message", server_name: "paseo", message },
+    });
+    return (await answer)?.mcp_response?.result;
+  }
   const approved = new Set();
-  createInterface({ input: process.stdin }).on("line", (line) => receive(JSON.parse(line)));
+  createInterface({ input: process.stdin }).on("line", (line) => void receive(JSON.parse(line)));
   /** "accord": asks for an approval, as a rule of the user's own makes Claude Code do in any mode. */
   function asksFirst(message) {
     if (approved.has(message.uuid) || !JSON.stringify(message.message).includes("accord"))
@@ -88,7 +105,7 @@ function converse() {
     });
     return true;
   }
-  function receive(message) {
+  async function receive(message) {
     if (message.type === "control_request") {
       const response =
         message.request.subtype === "initialize"
@@ -108,6 +125,8 @@ function converse() {
         response: { subtype: "success", request_id: message.request_id, response },
       });
     }
+    if (message.type === "control_response" && calls.has(message.response?.request_id))
+      return calls.get(message.response.request_id)(message.response.response);
     if (message.type === "control_response" && asked.has(message.response?.request_id)) {
       const waiting = asked.get(message.response.request_id);
       asked.delete(message.response.request_id);
@@ -136,6 +155,15 @@ function converse() {
     });
     // A turn that only ends when it is cut.
     if (JSON.stringify(message.message).includes("longtemps")) return;
+    const [, tool, input] = /outil ([a-z_]+) (\{.*?\})/.exec(textOf(message)) ?? [];
+    if (tool) {
+      await mcp("initialize", {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "claude-code", version: "2.1.354" },
+      });
+      await mcp("tools/call", { name: tool, arguments: JSON.parse(input) });
+    }
     const full =
       JSON.parse(readFileSync(path.join(demo, "usage.json"), "utf8"))[login]?.fiveHours >= 100;
     const text = full

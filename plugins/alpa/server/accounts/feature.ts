@@ -207,6 +207,7 @@ export function contributeAccounts(server: PluginServerContext): PluginCleanup {
       const rules = await store.settingsToOpen();
       if (rules) await writeSwitching(rules);
       await store.open();
+      await runtime.rejoin(connected());
       await followGoogle(true);
     },
     resumeTurns: (turns) => runtime.resumeTurns(connected(), turns),
@@ -225,7 +226,7 @@ export function contributeAccounts(server: PluginServerContext): PluginCleanup {
   return () => {
     withdraw();
     forgetStart();
-    runtime.dispose();
+    void runtime.dispose();
     logins.dispose();
   };
 }

@@ -36,6 +36,7 @@ import {
   type Wait,
 } from "./store.js";
 import { handedMessageId, isWrittenByUser, pluginMessageId } from "../message-origin.js";
+import { AfterFailure } from "./after-failure.js";
 import { prepareAccount } from "./homes.js";
 import { tellTurnTaken, type TurnToResume } from "./for-switch.js";
 import { MAX_TRIES, passingCause, retryDelay } from "./failures.js";
@@ -144,11 +145,21 @@ export class AccountsRuntime {
   private readonly leaving = new Set<string>();
   private paseo: Paseo | null = null;
   private readonly waits: Waits;
+  private readonly afterFailures: AfterFailure;
 
   constructor(private readonly deps: RuntimeDeps) {
     const { store, now, log } = deps;
     const wake = (agentId: string) => this.wake(agentId);
     this.waits = new Waits({ store, now, log, wake, taken: tellTurnTaken });
+    this.afterFailures = new AfterFailure({
+      resume: async (agentId) => {
+        const wait = await this.waits.get(agentId);
+        if (!wait) return "none";
+        return wait.pending ? "to come" : "sent";
+      },
+    });
+    store.onWaitChange = (agentId) => this.afterFailures.changed(agentId);
+    this.afterFailures.expose();
   }
 
   /** With the daemon's start, or the first hook or handler. Picks up the saved waits. */
@@ -158,8 +169,9 @@ export class AccountsRuntime {
     this.waits.attach(paseo);
   }
 
-  dispose(): void {
-    this.waits.dispose();
+  dispose(): Promise<void> {
+    this.afterFailures.dispose();
+    return this.waits.dispose();
   }
 
   async beforeCreate(request: CreateRequest): Promise<PluginHookResult<"agent.create.before">> {
@@ -237,6 +249,7 @@ export class AccountsRuntime {
 
   turnStarted(agentId: string): void {
     this.turnsStarted.set(agentId, this.deps.now());
+    this.afterFailures.turnStarted(agentId);
     if (this.resuming.delete(agentId)) return;
     this.tried.delete(agentId);
     void this.waits.end(agentId, "over");
@@ -250,10 +263,17 @@ export class AccountsRuntime {
     for (const state of [this.opened, this.tried, this.turnsStarted, this.movedAt, this.pending])
       state.delete(agentId);
     this.resuming.delete(agentId);
+    this.afterFailures.forget(agentId);
     void this.deps.store.setWait(agentId, null);
   }
 
-  async turnEnded(
+  turnEnded(event: PluginHookPayload<"agent.turn.after">, paseo: Paseo): Promise<void> {
+    const handled = this.followUp(event, paseo);
+    this.afterFailures.turnEnded(event.agent.id, event.turnId, handled);
+    return handled;
+  }
+
+  private async followUp(
     { agent, outcome }: PluginHookPayload<"agent.turn.after">,
     paseo: Paseo,
   ): Promise<void> {
@@ -849,6 +869,24 @@ export class AccountsRuntime {
       if (!account) continue;
       const row = { ...NO_DETAIL, from: await this.describe(account), to: null, until };
       await this.waits.show(agentId, { ...row, event: "waiting", reason: "limit" });
+    }
+  }
+
+  /**
+   * a1pa's accounts are open: a chat that names one and was opened meanwhile runs on the CLI's own
+   * login. One at work changes once its turn ends, like any other.
+   */
+  async rejoin(paseo: Paseo): Promise<void> {
+    for (const [agentId, running] of Array.from(this.opened)) {
+      const handle = paseo.agents.ref(agentId);
+      try {
+        await handle.refresh();
+        const agent = handle.current();
+        const named = agent && agent.status !== "closed" ? await this.accountOf(agent) : null;
+        if (named && named.id !== running && !isAtWork(handle)) await handle.reload();
+      } catch (error) {
+        this.deps.log("could not open a chat again on its account", error);
+      }
     }
   }
 

@@ -711,6 +711,14 @@ describe("ScheduleService", () => {
     const resumed = await service.resume(created.id);
     expect(resumed.status).toBe("active");
     expect(resumed.nextRunAt).toBe("2026-01-01T00:04:00.000Z");
+
+    // At a time of the caller's: a run missed meanwhile is due at once, then the cadence goes on.
+    await service.pause(created.id);
+    await service.resume(created.id, new Date("2026-01-01T00:02:30.000Z"));
+    await service.tick();
+    const { runs, nextRunAt } = await service.inspect(created.id);
+    expect(runs).toHaveLength(1);
+    expect(nextRunAt).toBe("2026-01-01T00:03:30.000Z");
   });
 
   test("lists and stops an active heartbeat while the agent is idle", async () => {

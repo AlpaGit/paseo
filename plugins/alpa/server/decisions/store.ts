@@ -15,6 +15,8 @@ export type Asked = z.infer<typeof askedSchema>;
 const storedSetSchema = z.object({
   id: z.string(),
   askedAt: z.number(),
+  /** When it came from a1pa: only what the user writes after that takes its place. */
+  takenAt: z.number().optional(),
   questions: z.array(askedSchema),
   next: z.string().nullable(),
 });
@@ -42,13 +44,15 @@ const fileSchema = z.object({
   ),
   /** Answers on their way to Paseo's own message queue, oldest first. */
   outbox: z.array(messageSchema),
+  /** The sets that came from a1pa, kept once they are over so none comes back. */
+  taken: z.array(z.string()).default([]),
 });
 type DecisionsFile = z.infer<typeof fileSchema>;
 export type StoredChat = DecisionsFile["chats"][string];
 
 /** Only what waits: a question leaves the file with its answer, so it stays a few kilobytes. */
 export class DecisionStore {
-  data: DecisionsFile = { version: 1, chats: {}, outbox: [] };
+  data: DecisionsFile = { version: 1, chats: {}, outbox: [], taken: [] };
   private readonly directory: string;
   private writing: Promise<void> = Promise.resolve();
   private pending: Promise<void> | null = null;

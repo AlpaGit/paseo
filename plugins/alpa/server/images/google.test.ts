@@ -38,6 +38,12 @@ test("an image comes back in its shape, and the account's folder is as it was", 
   expect(await readFile(path.join(folder, GOOGLE_TOKEN), "utf8")).toBe("token");
 });
 
+test("a login agy renews during an image is kept", async () => {
+  expect((await make({ prompt: "jeton" })).kind).toBe("made");
+  expect(await readFile(path.join(folder, GOOGLE_TOKEN), "utf8")).toBe("renewed");
+  expect(await readdir(folder)).toEqual(["antigravity-cli"]);
+});
+
 test("what agy says of a limit, a refusal and an outage is told apart", async () => {
   const outcomes = await Promise.all(
     ["limite", "refus", "panne"].map((prompt) => make({ prompt })),

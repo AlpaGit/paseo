@@ -15,6 +15,8 @@ test.each([
   ["claude", "ANTHROPIC_AUTH_TOKEN"],
   ["claude", "CLAUDE_CODE_OAUTH_TOKEN"],
   ["claude", "CLAUDE_CODE_USE_BEDROCK"],
+  ["claude", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD"],
+  ["claude", "CLAUDE_CODE_USE_MANTLE"],
   ["codex", "CODEX_API_KEY"],
   ["codex", "CODEX_ACCESS_TOKEN"],
   ["google", "GEMINI_API_KEY"],

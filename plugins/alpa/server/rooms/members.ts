@@ -1,4 +1,5 @@
 import type { Member } from "../../shared/rooms/contracts.js";
+import { ownAgentId } from "../switch/a1pa-ids.js";
 import type { Room } from "./store.js";
 
 /** A chat, as far as rooms need it. Archived and background ones are never listed. */
@@ -91,9 +92,10 @@ export function membersOf(
 const MENTION = /(?<![\p{L}\p{N}])@([\p{L}\p{N}](?:[\p{L}\p{N}_-]*[\p{L}\p{N}])?)/gu;
 const CODE = /```[\s\S]*?(?:```|$)|`[^`\n]*`/g;
 
-/** The members a text names, by their name or their agent ID, each once. */
+/** The members a text names, by their name or their agent ID (a1pa's too), each once. */
 export function mentioned(text: string, members: readonly Member[]): Member[] {
   const names = new Set<string>();
   for (const match of text.replace(CODE, " ").matchAll(MENTION)) names.add(match[1]!.toLowerCase());
-  return members.filter(({ name, agentId }) => names.has(name) || names.has(agentId));
+  const agentIds = new Set([...names].map(ownAgentId));
+  return members.filter(({ name, agentId }) => names.has(name) || agentIds.has(agentId));
 }

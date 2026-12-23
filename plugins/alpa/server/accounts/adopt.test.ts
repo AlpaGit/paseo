@@ -123,15 +123,34 @@ test("one Google login under two names, its sessions apart from a1pa's", async (
   expect(await readFile(theirs("google-2", GOOGLE_TOKEN), "utf8")).toBe("refreshed here");
 });
 
-test("signed out in a1pa is not signed in again behind its back, except by the user here", async () => {
+test("an account that has to stay on the login's disk lets nothing grow there", async () => {
+  await a1pa();
+  const [id, folder] = ["google-far", path.join(root, "far")];
+  const adopted = { connector: "google-2", folder: theirs("google-2"), isOpen: true };
+  const far = { id, kind: "google", name: null, manualOnly: false, folder, adopted } as const;
+  await store.adopt([far], { settings: null, preferred: {} });
+  const account = await prepare(id);
+  await writeFile(path.join(folder, "antigravity-cli", "log", "acp.log"), "started");
+  const app = path.join(store.ownFolder(id), "antigravity-cli");
+  expect(await readFile(path.join(app, "log", "acp.log"), "utf8")).toBe("started");
+  await eraseAccount(store, account);
+  await expect(readdir(folder)).rejects.toThrow("ENOENT");
+  await expect(readdir(app)).rejects.toThrow("ENOENT");
+  expect(await readFile(theirs("google-2", GOOGLE_TOKEN), "utf8")).toBe("google-2's login");
+});
+
+test("signed out in a1pa is signed out here, until the user signs in here", async () => {
   const { accounts } = await adopt(await a1pa());
   const id = accounts["google-2"]!;
   await prepare(id);
   await rm(theirs("google-2", GOOGLE_TOKEN));
   const account = await prepare(id);
   expect(await readdir(theirs("google-2", "antigravity-cli"))).toEqual([]);
+  const mine = path.join(store.folder(id), GOOGLE_TOKEN);
+  await expect(readFile(mine)).rejects.toThrow("ENOENT");
+  await writeFile(mine, "signed in here");
   await afterSignIn(store, account);
-  expect(await readFile(theirs("google-2", GOOGLE_TOKEN), "utf8")).toBe("google-2's login");
+  expect(await readFile(theirs("google-2", GOOGLE_TOKEN), "utf8")).toBe("signed in here");
 });
 
 test("an account with no login, or no folder left, comes signed out and is said", async () => {

@@ -482,3 +482,43 @@ test("an archived chat takes its questions with it, also when it left while the 
   await after.runtime.daemonStarted(after.paseo);
   await expect.poll(() => after.chat()).toBeUndefined();
 });
+
+test("questions brought from a1pa show once, and only what is written later replaces them", async () => {
+  const { host, start } = createHost();
+  const choice = (label: string, recommended: boolean) => ({ label, detail: "", recommended });
+  const question = {
+    text: "Which color?",
+    context: "",
+    choices: [choice("Blue", false), choice("Green", true)],
+    multiple: false,
+    blocks: true,
+  };
+  const set = { id: "a1pa-1", askedAt: 100, questions: [question] };
+  // Said after the question, before the move.
+  host.messages.push({ id: "before", at: 500 });
+  const before = start(true);
+  await before.follow();
+  await before.runtime.take("chat", "workspace", set);
+  await before.runtime.turnEnded(before.paseo, "chat");
+  expect(before.open()).toHaveLength(1);
+  expect(before.runtime.isAsking("chat")).toBe(true);
+  expect([...host.received, ...host.notified]).toEqual([]);
+
+  const after = start(true);
+  await after.follow();
+  await after.runtime.take("chat", "workspace", set);
+  expect(after.open()).toHaveLength(1);
+  await after.answer("Which color?", first);
+  expect(host.received.map(({ text }) => text)).toEqual([
+    "Answers to your questions:\n\n1. Which color?\nGreen",
+  ]);
+  await start().runtime.take("chat", "workspace", set);
+  const last = start();
+  await last.follow();
+  expect(last.open()).toEqual([]);
+
+  await last.runtime.take("chat", "workspace", { ...set, id: "a1pa-2" });
+  host.messages.push({ id: "later", at: host.clock + 1 });
+  await last.runtime.turnStarted(last.paseo, "chat");
+  expect(last.open()).toEqual([]);
+});

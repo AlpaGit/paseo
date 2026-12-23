@@ -21,6 +21,8 @@ const wakeSchema = z.object({
   text: z.string(),
   left: z.number().optional(),
   until: z.number().optional(),
+  /** When it is next due. */
+  next: z.number().optional(),
   paused: z.boolean().default(false),
 });
 
@@ -30,7 +32,6 @@ const scheduleSchema = wakeSchema.extend({
   folders: z.array(z.string()).default([]),
   pick: pickSchema.optional(),
   mode: z.string().optional(),
-  next: z.number().optional(),
   settle: z.boolean().default(true),
 });
 export type Schedule = z.infer<typeof scheduleSchema>;
@@ -38,12 +39,28 @@ export type Schedule = z.infer<typeof scheduleSchema>;
 const questionSchema = z.object({
   question: z.object({
     text: z.string(),
+    context: z.string().default(""),
     choices: z
-      .array(z.object({ label: z.string(), recommended: z.boolean().default(false) }))
+      .array(
+        z.object({
+          label: z.string(),
+          detail: z.string().default(""),
+          recommended: z.boolean().default(false),
+        }),
+      )
       .default([]),
+    multi: z.boolean().default(false),
+    blocks: z.boolean().default(false),
   }),
   answered: z.boolean(),
 });
+
+/** A message with the files joined to it: each one's name in a1pa's store, then the user's. */
+const waitingSchema = z.object({
+  text: z.string(),
+  files: z.array(z.tuple([z.string(), z.string()])).default([]),
+});
+export type Waiting = z.infer<typeof waitingSchema>;
 
 const conversationSchema = z.object({
   id: z.string(),
@@ -70,10 +87,24 @@ const conversationSchema = z.object({
   snoozed: z.number().optional(),
   launched_by: z.string().optional(),
   draft: z.string().default(""),
-  queue: z.array(z.object({ text: z.string() })).default([]),
+  draft_files: waitingSchema.shape.files,
+  queue: z.array(waitingSchema).default([]),
+  /** What a1pa was in the middle of when it let go: `docs/STORAGE.md` §9. */
+  cut: z.boolean().default(false),
+  waiting: z.array(z.number()).default([]),
+  unsent: z.array(waitingSchema).default([]),
+  reports: z.array(z.string()).default([]),
+  auto_answers: z.boolean().optional(),
+  review: z.boolean().optional(),
   wakes: z.array(wakeSchema).default([]),
   questions: z.array(questionSchema).default([]),
-  goal: z.object({ text: z.string() }).optional(),
+  goal: z
+    .object({
+      text: z.string(),
+      state: z.string().default("on"),
+      why: z.string().optional(),
+    })
+    .optional(),
   room: z
     .object({
       projects: z.array(z.string()).default([]),
@@ -103,6 +134,20 @@ export const headerSchema = z.object({
   conversations: z.array(conversationSchema),
   schedules: z.array(scheduleSchema),
   schedules_unread: z.number(),
+  presets: z
+    .array(
+      z.object({
+        name: z.string(),
+        connector: z.string(),
+        model: z.string(),
+        effort: z.string().nullish(),
+        mode: z.string().nullish(),
+        when: z.string().nullish(),
+      }),
+    )
+    .default([]),
+  /** a1pa's own settings: `switch` reads those it carries over. */
+  settings: z.record(z.string(), z.unknown()).default({}),
   work_lists: z.array(z.object({ id: z.string(), title: z.string() })),
 });
 export type Header = z.infer<typeof headerSchema>;

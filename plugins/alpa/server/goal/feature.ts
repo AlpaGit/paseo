@@ -10,12 +10,13 @@ import {
   type GoalsState,
 } from "../../shared/goal/contracts.js";
 import { reviewSettings, stopReview } from "../../shared/review/contracts.js";
-import { resolveHome } from "../accounts/store.js";
+import { accountStore, resolveHome } from "../accounts/store.js";
 import { onQuestionClosed } from "../decisions/blocking.js";
 import { Reviewers } from "../review/reviewer.js";
 import { ReviewRuntime } from "../review/runtime.js";
 import { whenDaemonStarts } from "../start.js";
 import { GOAL_DESCRIPTION, goalInput } from "./prompt.js";
+import { provideForSwitch } from "./for-switch.js";
 import { GoalRuntime } from "./runtime.js";
 import { GoalStore } from "./store.js";
 
@@ -31,7 +32,7 @@ export function contributeGoal(server: PluginServerContext): PluginCleanup {
   const loaded = store.load();
   // Every entry point awaits it and reports its failure.
   loaded.catch(() => undefined);
-  const reviewers = new Reviewers(log);
+  const reviewers = new Reviewers({ waits: () => accountStore().waits(), log });
   const listeners = new Set<(state: GoalsState) => void>();
 
   async function changed(): Promise<void> {
@@ -59,6 +60,24 @@ export function contributeGoal(server: PluginServerContext): PluginCleanup {
   });
   const stopQuestions = onQuestionClosed((paseo, agentId) => {
     goals.check(paseo, agentId).catch((error: unknown) => log("could not check a goal", error));
+  });
+
+  const stopSwitch = provideForSwitch({
+    async takeGoal(paseo, agentId, given) {
+      await loaded;
+      return goals.take(paseo, agentId, given);
+    },
+    async followGoal(paseo, agentId) {
+      await loaded;
+      // Not awaited: a reviewer takes minutes.
+      goals
+        .followTaken(paseo, agentId)
+        .catch((error: unknown) => log("could not follow a goal", error));
+    },
+    async pauseGoals(agentIds) {
+      await loaded;
+      await Promise.all(agentIds.flatMap((id) => [goals.giveBack(id), reviews.forget(id)]));
+    },
   });
 
   const goal = defineAgentTool({
@@ -141,7 +160,9 @@ export function contributeGoal(server: PluginServerContext): PluginCleanup {
   return () => {
     stopWaiting();
     stopQuestions();
+    stopSwitch();
     goals.dispose();
     reviews.dispose();
+    store.close();
   };
 }

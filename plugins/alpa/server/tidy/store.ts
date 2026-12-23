@@ -1,6 +1,7 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
+import { writeWhole } from "../write-file.js";
 
 const sessionSchema = z.object({ provider: z.string(), id: z.string(), tries: z.number() });
 export type SessionToDelete = z.infer<typeof sessionSchema>;
@@ -42,7 +43,7 @@ export class TidyStore {
     const state = await this.read();
     edit(state);
     const text = JSON.stringify(state);
-    const write = this.writing.then(() => this.write(text));
+    const write = this.writing.then(() => writeWhole(this.file, text));
     this.writing = write.catch(() => undefined);
     await write;
   }
@@ -54,12 +55,5 @@ export class TidyStore {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       return fileSchema.parse({ version: 1 });
     }
-  }
-
-  private async write(text: string): Promise<void> {
-    await mkdir(path.dirname(this.file), { recursive: true, mode: 0o700 });
-    const temporary = `${this.file}.${process.pid}.tmp`;
-    await writeFile(temporary, text, { mode: 0o600 });
-    await rename(temporary, this.file);
   }
 }

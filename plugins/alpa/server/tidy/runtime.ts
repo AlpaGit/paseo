@@ -32,6 +32,8 @@ interface TidyDeps {
   cliHomes: CliHomes;
   /** In days; 0 is never. */
   readDeleteAfter(): Promise<number>;
+  /** Whether something the user has to see first keeps all as it is. */
+  isHeld(): Promise<boolean>;
   /** Lets go of the images a deleted conversation showed. Answers the bytes given back. */
   forgetImages(agentId: string): Promise<number>;
   now(): number;
@@ -193,6 +195,10 @@ export class TidyRuntime {
   private async tidy(): Promise<void> {
     // The end of an import asks for a pass itself.
     if (this.stopped || isImporting()) return;
+    if (await this.deps.isHeld()) {
+      this.wakeIn(ARCHIVE_AFTER_MS);
+      return;
+    }
     await this.settleRestored();
     const survey = await this.survey();
     const { verdict } = survey;

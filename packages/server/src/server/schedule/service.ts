@@ -532,7 +532,8 @@ export class ScheduleService {
     return requireSchedule(paused, id);
   }
 
-  async resume(id: string): Promise<StoredSchedule> {
+  /** At `nextRunAt` rather than its cadence's next time: a run missed elsewhere is then due at once. */
+  async resume(id: string, nextRunAt?: Date): Promise<StoredSchedule> {
     const resumed = await this.store.update(id, (schedule) => {
       if (schedule.status === "completed") {
         throw new ScheduleStateConflictError(`Schedule ${id} is already completed`);
@@ -545,7 +546,7 @@ export class ScheduleService {
         ...schedule,
         status: "active" as const,
         pausedAt: null,
-        nextRunAt: computeNextRunAt(schedule.cadence, now).toISOString(),
+        nextRunAt: (nextRunAt ?? computeNextRunAt(schedule.cadence, now)).toISOString(),
         updatedAt: now.toISOString(),
       };
     });

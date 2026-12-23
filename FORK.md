@@ -2,7 +2,7 @@
 
 Fork de [getpaseo/paseo](https://github.com/getpaseo/paseo) (Apache-2.0, la licence et ses mentions restent), pour
 retrouver par-dessus Paseo ce qu'on utilise le plus dans a1pa. Base : la branche `main` de
-Paseo, branche `alpa`.
+Paseo, branche `alpa-main`, dans `D:\paseo-main`.
 
 ## Règles
 
@@ -69,10 +69,10 @@ règle le reste avant de le charger : dossier, verrou et nom Windows à lui, ré
 `node scripts/alpa/update.mjs`, dans le dépôt, fait tout ou s'arrête sans rien changer :
 
 1. Il demande à GitHub le dernier commit de `main` dont la CI est verte (une requête, sans compte).
-2. Il le fusionne avec `alpa` dans un dossier neuf, `D:\paseo-versions\<commit>`.
+2. Il le fusionne avec notre branche dans un dossier neuf, `D:\paseo-versions\<commit>`.
 3. Il y installe, construit (serveur, app web, fenêtre) et vérifie : types, puis `scripts/alpa/check.mjs` (lint, format, nos
    tests et ceux des fichiers de Paseo qu'on a changés), puis la fenêtre cachée de `scripts/alpa/test/desktop.mjs`.
-4. Alors seulement, `alpa` avance et `D:\paseo-versions\current.json` désigne la nouvelle version.
+4. Alors seulement, notre branche avance et `D:\paseo-versions\current.json` désigne la nouvelle version.
 
 - **La version en service n'est jamais modifiée** : `Paseo (fork).cmd` démarre celle que `current.json` désigne. Un démon
   au travail garde la sienne, avec sa fenêtre, et le lanceur dit qu'une plus récente attend. Elle démarre après
@@ -82,15 +82,17 @@ règle le reste avant de le charger : dossier, verrou et nom Windows à lui, ré
   relancer sur leur commit seul.
 - **Résoudre par le sens** : si Paseo fait maintenant lui-même ce qu'un de nos changements faisait, le nôtre part, et sa
   ligne en bas de ce fichier aussi.
-- **Après une modification à nous** : la commiter sur `alpa`, puis `update.mjs --local` fait la même chose sans rien
+- **Après une modification à nous** : la commiter, puis `update.mjs --local` fait la même chose sans rien
   fusionner. `node scripts/alpa/start.mjs --here` démarre directement ce qui est construit dans le dossier.
-- Du travail non commité dans le dossier d'`alpa` arrête la mise à jour avant qu'elle commence.
+- Du travail non commité dans le dossier arrête la mise à jour avant qu'elle commence.
 - `--back` revient à la version d'avant, gardée jusqu'à la mise à jour suivante. **Elle peut refuser de démarrer sur des
   données converties** : la v0.22.3 ne lit plus `paseo.db` une fois que la version du 2026-12-23 y a rangé les conversations
   et les espaces de travail. Le lanceur copie donc les données dans `D:\paseo-home-kept` avant le premier démarrage d'une
   autre version (les deux dernières copies, sans les comptes, les modèles ni les worktrees). `--back --data` les remet,
   agents arrêtés, et garde celles du moment : ce qui a été écrit depuis la mise à jour n'y est pas.
-- Place : environ 3,5 Go par version, deux au plus.
+- **Place** : une version prend 5 Go le temps de la faire, puis environ 2,5 Go (ce qui ne sert qu'à construire l'app est
+  retiré avant l'essai de la fenêtre). Deux au plus sont gardées. Sous 8 Go libres, rien ne commence.
+- **La branche** est celle du dossier d'où `update.mjs` est lancé. Un autre dossier de travail n'est jamais touché.
 
 ## Ce que Paseo fait déjà, et ce qui manque
 
@@ -127,6 +129,7 @@ règle le reste avant de le charger : dossier, verrou et nom Windows à lui, ré
 | Créer et montrer une image                       | Codex seul en crée ; une image se montre en Markdown                                 | Fait (`images`), à essayer avec un vrai compte             | Plugin                            |
 | Navigateur partagé                               | Oui, seulement dans l'application de bureau                                          | Fait : le lanceur ouvre cette application                  | Lanceur                           |
 | Un message vers plusieurs modèles                | Non                                                                                  | À décider                                                  | Plugin                            |
+| Passer d'a1pa à Paseo                            | Non                                                                                  | Fait (`switch`), à faire par l'utilisateur                 | Plugin et a1pa                    |
 | Rangement automatique et corbeille               | Archivage à la main ou après une fusion                                              | Fait (`tidy`), à essayer avec un vrai Codex                | Plugin                            |
 | Téléphone, navigateur, git, worktrees, terminaux | Oui, plus complets que dans a1pa                                                     | Rien                                                       |                                   |
 
@@ -148,7 +151,8 @@ quand les plugins sont coupés. Une fonction y a son dossier dans `server/`, `cl
 - `shared/<fonction>/contracts.ts` porte ses RPC, ses réglages et ses lignes du fil, préfixés par la fonction
   (`accounts.list`), et ses clés de métadonnées, préfixées par `alpa.`.
 - `client/<fonction>/locales/en.ts` et `fr.ts` portent ses textes : l'anglais est obligatoire et sert de repli.
-- Son état sur le disque va dans `$PASEO_HOME/alpa/`.
+- Son état sur le disque va dans `$PASEO_HOME/alpa/`. `writeWhole` (`server/write-file.ts`) remplace un fichier d'un trait
+  et réessaie quand Windows le refuse, ce qu'un antivirus qui le lit suffit à provoquer.
 - Un import reste dans `plugins/alpa` ou vient des modules de l'hôte (`@getpaseo/plugin/*`, `zod`, Node) : le
   compilateur refuse le reste. Une modification demande de redémarrer le démon.
 - Un message que le plugin envoie dans une conversation porte un identifiant de `pluginMessageId("<fonction>")`
@@ -203,14 +207,22 @@ quand les plugins sont coupés. Une fonction y a son dossier dans `server/`, `cl
   fonctions pures. Un compte où le tour coupé a déjà buté n'est jamais réessayé pour ce tour : les passages finissent
   toujours. L'usage coupé dans les réglages de Paseo, elle n'a pas de chiffres et ne choisit aucun compte.
 
+- **Un parent n'apprend pas une coupure que l'enfant dépasse seul** (`after-failure.ts`) : Paseo lui disait tout de suite
+  « errored », et il pouvait refaire le travail. L'avis attend maintenant la décision : rien si un autre tour prend la
+  suite, l'erreur si l'enfant abandonne ou si l'utilisateur arrête l'attente. L'enfant reste compté comme au travail, un
+  redémarrage compris. Cela ne vaut pas pour un parent sur une autre machine.
 - **Les comptes d'a1pa s'adoptent par référence** (`adopt.ts`, `homes.ts`) : une seule connexion, là où a1pa la garde, donc
   un jeton qui change change pour les deux. Claude lit la connexion dans le dossier d'a1pa, Codex prend ce dossier
   comme `CODEX_HOME`. Les noms, l'ordre, les seuils, les comptes « seulement à la main » et le compte des nouvelles
   conversations suivent. Rien d'a1pa n'est jamais supprimé, ni recréé s'il a disparu.
 - **Google à part** : `agy` garde sa connexion à côté de ses sessions, et a1pa efface de ses dossiers les sessions
-  qu'aucune de ses conversations ne nomme. Le compte a donc un dossier à nous, sur le même disque, et seul le fichier de
-  connexion porte deux noms (lien dur, `linked-login.ts`). Si l'un des deux programmes le réécrit au lieu de le
-  modifier, le plus récent remplace l'autre au lancement suivant.
+  qu'aucune de ses conversations ne nomme. Le compte a donc un dossier à nous, et seul le fichier de connexion porte
+  deux noms (lien dur, `linked-login.ts`). Si l'un des deux programmes le réécrit au lieu de le modifier, le plus récent
+  remplace l'autre au lancement suivant. Une déconnexion dans a1pa vaut ici aussi.
+- **Google sur un autre disque** : un lien dur ne passe pas d'un disque à l'autre. Si `PASEO_HOME` n'est pas sur celui
+  d'a1pa, le dossier du compte va dans `%LOCALAPPDATA%\paseo-alpa\accounts`, avec 1 Mo d'`agy` et la connexion. Ce qui
+  grossit (journaux, caches, `scratch`, `worktrees`, liste `GEMINI_GROWTH`) est lié vers `PASEO_HOME`, et les sessions
+  restent dans `~/.gemini`. Les images empruntent la connexion de la même façon, et gardent celle qu'`agy` renouvelle.
 - **Le passage depuis a1pa** parle à ce dossier par `for-switch.ts`. Tant qu'a1pa tourne, ses comptes sont notés mais
   fermés : ni montrés, ni lus, ni utilisés, car deux programmes ne doivent pas renouveler la même connexion. Une fois
   a1pa arrêté ils s'ouvrent, avec les réglages de sa bascule. Les tours laissés en plan partent un par un, toutes les
@@ -264,6 +276,8 @@ quand les plugins sont coupés. Une fonction y a son dossier dans `server/`, `cl
 - **Les questions propres aux CLI** restent les cartes de Paseo. La décision automatique ne les touche pas : ni Claude
   Code ni Codex ne disent si une question bloque une action irréversible, et le choix recommandé n'y est, au mieux,
   qu'un mot dans un libellé.
+- **Les questions restées sans réponse dans a1pa** entrent par `server/decisions/for-switch.ts`, une fois par jeu, sans
+  notification ni décision automatique. Seul un message écrit après leur arrivée les remplace.
 - `test/decisions/start.mjs` lance un démon où un faux Claude Code appelle vraiment `ask`
   (`test/decisions/README.md`).
 
@@ -468,6 +482,40 @@ quand les plugins sont coupés. Une fonction y a son dossier dans `server/`, `cl
   erreur, a1pa continuait. `toml.ts` lit ce qu'il faut de TOML et refuse en entier un fichier qu'il ne comprend pas.
 - `ALPA_CLI_HOME` nomme le vrai dossier personnel pour un démon d'essai qui en a un jetable.
 
+### `switch`
+
+Passer d'a1pa à Paseo d'un geste (Paramètres du plugin, ou « a1pa » dans la palette), et en revenir.
+
+- **Le point exact du passage** est une marque dans le dossier d'a1pa (`moved.json`) et son verrou libre (`docs/STORAGE.md`
+  §10 dans son dépôt). Avant, rien ne commence ici ; après, aucune fenêtre d'a1pa ne reprend ce dossier, et a1pa lancé par
+  habitude montre Paseo (`ALPA_SHOW`, donné par le lanceur : `alpa-show.mjs` dans le dossier de données, recopié à chaque départ, car le
+  chemin d'une version meurt avec elle). Il faut un a1pa qui a `hand-over` et `take-back`.
+- **Les étapes** sont dans `$PASEO_HOME/alpa/switch.json`, écrites avant de commencer et refaites sans risque : préparer
+  (a1pa travaille), choisir (seulement si une commande y tourne encore), laisser finir, rattraper et compter, reprendre.
+  Le démon arrêté au milieu repart de la dernière. a1pa n'est retenu que 30 s à la fois : si Paseo meurt, il continue.
+- **Compter avant de reprendre** : `countAll` relit les deux côtés (conversations, messages, tâches, réveils, file,
+  brouillons, questions, objectifs, salons). Un manque arrête tout et rouvre a1pa. Rien n'a encore commencé ici.
+- **La place** (`import/room.ts`) est comptée par disque avant de commencer, de nouveau avant qu'a1pa parte, puis avant la
+  reprise : les messages à venir, et les sessions des conversations qui repartent aussitôt, plus 2 Go qui restent libres.
+  S'il en manque, une phrase le dit et a1pa garde ou retrouve son travail. L'import la regarde aussi à chaque lot.
+- **Les sessions natives** se copient une par une, à la première ouverture de leur conversation, jamais toutes au passage.
+  Une copie sans la place est refusée, et une copie coupée ne laisse rien. Celles d'`agy` sont copiées et non liées : rien
+  ne montre qu'il ne réécrit jamais un fichier déjà écrit. a1pa garde toutes les siennes.
+- **Une fois, dans l'ordre** : chaque message a son identifiant avant le premier envoi, et la file de Paseo ne prend un
+  identifiant connu qu'une fois. La file d'une conversation suit la reprise de son tour (`whenTurnTaken`). Un réveil manqué
+  pendant le passage part une fois : avec les autres messages si la conversation reprend, sinon par sa planification.
+- **Une conversation qui ne repart pas** ne retient pas les autres : cinq essais, puis elle est nommée sur l'écran de fin.
+- **Les agents se souviennent des outils d'a1pa** : une note courte, la même à chaque ouverture, donne les nouveaux noms
+  (`NEW_NAMES`), et nos outils comme ceux de Paseo prennent un identifiant d'a1pa pour celui de l'agent (`ownAgentId`).
+- **Le brouillon** attend dans les métadonnées de l'agent, et l'app le met une fois dans un champ vide.
+- **Les réglages** : règles générales, préréglages, skills, réponse automatique, comptes et bascule. Le thème et la langue
+  sont à l'app : elle les prend au clic sur « Terminé », en se rechargeant, si rien n'y était choisi. Le reste est nommé
+  sur l'écran de fin.
+- **Revenir** : ce qui travaille ici s'arrête, a1pa reprend et ne refait rien de ce que Paseo a fait. Un tour coupé ici et les
+  messages encore en attente ici lui sont donnés (`to_send`). Il n'a pas ce qui s'est dit ici : l'écran le dit avant.
+  Repasser ensuite réunit les deux suites, celle d'a1pa après celle d'ici.
+- `tidy` ne range rien pendant le passage, ni avant le clic sur « Terminé ».
+
 ### `tidy`
 
 - **Ce qui est rangé** : un sous-agent ou une exécution planifiée, une heure après sa dernière activité, comme s'il
@@ -506,7 +554,11 @@ quand les plugins sont coupés. Une fonction y a son dossier dans `server/`, `cl
   objectif, elle attend qu'il soit atteint et lit tout son travail d'un coup, sans le rouvrir.
 - **Le relecteur** (`server/review/reviewer.ts`) est un sous-agent caché, archivé dès qu'il a répondu et jamais relu.
   Il prend le modèle de la conversation, ou celui du réglage. Si aucun relecteur ne répond, ce que
-  l'agent a dit par l'outil fait foi, sinon il continue.
+  l'agent a dit par l'outil fait foi, sinon il continue. Arrêté par une
+  limite ou une panne, il est repris par `accounts`. Au-delà de 10 minutes d'attente, le modèle suivant prend sa place ;
+  le dernier attend tant que `accounts` compte le reprendre.
+- **Le passage depuis a1pa** entre par `server/goal/for-switch.ts` : un objectif pris reste immobile jusqu'au tour que
+  l'import relance, même après un redémarrage.
 - **Rien ne tourne entre deux tours**, et seule la partie utile de l'historique est lue, directement dans `paseo.db`.
 - `test/goal/start.mjs` lance un démon où un faux Claude Code travaille et relit (`test/goal/README.md`).
 
@@ -530,6 +582,9 @@ quand les plugins sont coupés. Une fonction y a son dossier dans `server/`, `cl
 | `packages/app/e2e/support/helpers/isolated-host-daemon.ts`, `packaged-web-daemon.ts` et `packages/server/src/server/daemon-e2e/models.e2e.test.ts`                             | Les tests ne prennent plus la connexion Google de l'ordinateur ; celui du vrai `agy` demande `AGY_COMMAND`                                                                   | Paseo lance l'`agy` installé, qui lit le magasin d'identifiants du système                                                                                                                                                                            | La même garde dans Paseo (à proposer)                                                                      |
 | `packages/server/src/server/plugins/builtin/alpa-import.ts` (nouveau) et son appel dans `bootstrap.ts`                                                                         | Écrire un agent avec son passé et ses dates, le retirer, créer une planification en pause                                                                                    | Le SDK ne crée que des agents neufs, à la date du jour, avec une session ouverte                                                                                                                                                                      | Un import d'historique dans l'API des plugins                                                              |
 | `packages/server/src/server/plugins/builtin/alpa-open.ts` (nouveau), une ligne dans `agent/agent-loading.ts` et trois dans `session.ts`                                        | Prévenir le plugin avant la première ouverture d'un agent rangé ; lister les commandes `/` d'une conversation importée sans l'ouvrir                                         | Sans cela, la session de a1pa serait copiée dès qu'on regarde la conversation                                                                                                                                                                         | Un hook avant la reprise d'une session, qui puisse la changer                                              |
+| `alpa-open.ts` (`readToolAgentId`) et une ligne dans `agent/tools/paseo-tools.ts`                                                                                              | Les outils de Paseo acceptent un identifiant d'a1pa                                                                                                                          | Un agent venu d'a1pa ne connaît les autres que par lui                                                                                                                                                                                                |
+| `packages/server/src/server/schedule/service.ts` (`resume`)                                                                                                                    | Reprendre une planification à une heure donnée                                                                                                                               | Sans cela, un réveil perdrait l'heure prévue dans a1pa                                                                                                                                                                                                |
+| `alpa-import.ts` (`resumeSchedule`, `pauseSchedule`, `followChild`, `stopTurn`, épingle de `place`)                                                                            | Remettre en marche, ou arrêter, ce qui vient d'a1pa ; qu'un enfant repris rende compte à son parent                                                                          | Le SDK ne s'abonne pas à un agent pour un autre                                                                                                                                                                                                       |
 | `copySession` dans `agent/agent-sdk-types.ts`, `agent/provider-registry.ts`, `providers/claude/agent.ts` et `providers/codex-app-server-agent.ts`                              | Copier une session qu'aucun agent de Paseo n'a ouverte                                                                                                                       | `copyConversation` reprend d'abord l'original, donc y prend le verrou d'écriture de a1pa                                                                                                                                                              | La copie d'une session dans l'API des plugins                                                              |
 | `agent/agent-manager.ts`                                                                                                                                                       | `dispatchStoredAgentUpdated`, `runLifecycleMutation` et `archiveSnapshotUnlocked` ne sont plus privées                                                                       | Montrer aux apps un agent importé sans changer ses dates ; être seul avec lui pour le retirer ou le compléter                                                                                                                                         | Le premier point ci-dessus                                                                                 |
 | `packages/server/src/server/plugins/builtin/alpa-tidy.ts` (nouveau) et son appel dans `bootstrap.ts`                                                                           | Lire les fiches, archiver dans la file d'un agent, prêter `paseo.db`                                                                                                         | Juger une conversation et la ranger d'un trait, rendre sa place au disque par tranches                                                                                                                                                                | Une API de plugin pour archiver et supprimer un agent                                                      |
@@ -543,4 +598,5 @@ quand les plugins sont coupés. Une fonction y a son dossier dans `server/`, `cl
 | `packages/app/src/command-center/` : `message-source.ts` et `message-words.ts` (nouveaux), `search.ts`, `sections.ts`, `results.ts`, `row-state.ts`, `command-center.tsx`      | Chercher et montrer ces messages sous le reste, par la recherche des archives qui place déjà ses lignes sans les bouger                                                      | La même                                                                                                                                                                                                                                               |
 | `packages/app/src/agent-stream/` : `message-target.ts` et `chat-find/use-asked-message.ts` (nouveaux), `chat-find/`, `strategy-native.tsx`                                     | Ouvrir une conversation sur un message donné, sur téléphone aussi                                                                                                            | Seule la recherche dans la conversation ouverte savait y aller, et l'app du téléphone ne savait pas                                                                                                                                                   |
 | `packages/server/src/server/plugins/builtin/alpa-goal.ts` (nouveau), son appel dans `bootstrap.ts` et une condition dans `agent/agent-manager.ts`                              | Ne pas annoncer « terminé » à la fin d'un tour qu'un objectif prolonge, et l'annoncer à la fin de l'objectif                                                                 | Un plugin apprend la fin d'un tour après la notification : chaque tour d'un objectif en aurait envoyé une                                                                                                                                             | Un point dans l'API des plugins pour retenir ce signal                                                     |
+| `packages/server/src/server/plugins/builtin/alpa-resume.ts` (nouveau) et `isTargetResumed` dans `agent/agent-subscriptions/index.ts`                                           | Retenir l'avis « errored » tant que le plugin peut reprendre l'agent                                                                                                         | L'abonnement prévient le parent avant que le plugin ait décidé, et aucun hook ne peut le retenir                                                                                                                                                      | Un hook après un échec, qui puisse dire que l'agent continue                                               |
 | `packages/server/src/server/plugins/index.ts`                                                                                                                                  | `invokePluginRpc` sans appelant                                                                                                                                              | Le démon appelle son propre plugin, au départ et pour écrire ses réglages : il n'a pas de compte à présenter                                                                                                                                          | Un signal de départ et des réglages que le plugin puisse écrire                                            |

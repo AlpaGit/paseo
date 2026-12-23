@@ -5,7 +5,8 @@ import {
   type ImportMetadata,
 } from "../../shared/import/contracts.js";
 import type { AgentRecord, ImportHost, SessionHandle } from "./host.js";
-import { agyHandle, copyAgySession, type CliHomes } from "./sessions.js";
+import { requireRoom } from "./room.js";
+import { agyHandle, copyAgySession, sessionNeed, type CliHomes } from "./sessions.js";
 
 /** What a history written by a1pa is called where Paseo says which provider it came from. */
 export const A1PA = "a1pa";
@@ -65,6 +66,7 @@ async function giveSession(
   let persistence: SessionHandle | null = null;
   if (imported.session) {
     try {
+      await requireRoom([await sessionNeed(imported.session, homes)]);
       persistence = await copy(record, imported.session, host, homes);
     } catch (error) {
       if (imported.first === "waiting") {

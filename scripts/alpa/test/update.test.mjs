@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, test } from "node:test";
 import { finishVersion, goBack, makeVersion, Stop } from "../update.mjs";
-import { currentVersion, takeData } from "../versions.mjs";
+import { currentVersion, showProgram, takeData } from "../versions.mjs";
 
 let place;
 let repo;
@@ -158,4 +158,25 @@ test("going back finds the data as the version before left them, and loses nothi
 
   assert.equal(goBack({ folder, home, log, data: true }), second);
   assert.equal(read(home, "paseo.db"), "new format");
+});
+
+test("another program shows the app by one path, whatever became of the version it was given in", () => {
+  const { home, log } = steps;
+  const says = (name) => {
+    const file = path.join(place, name, "scripts/alpa/start.mjs");
+    mkdirSync(path.dirname(file), { recursive: true });
+    const env = "process.env.ALPA_HOME, process.env.ALPA_PORT";
+    writeFileSync(file, `console.log("${name}", process.argv[2], ${env})`);
+    return { root: path.join(place, name), launcher: file };
+  };
+  const show = () =>
+    execFileSync(process.execPath, [showProgram(home), "--web"], { encoding: "utf8" }).trim();
+  mkdirSync(home);
+  const { launcher } = says("clicked");
+  const { root } = says("version");
+  takeData({ home, root, launcher, port: "7000", log });
+
+  assert.equal(show(), `clicked --web ${home} 7000`);
+  rmSync(launcher);
+  assert.equal(show(), `version --web ${home} 7000`);
 });

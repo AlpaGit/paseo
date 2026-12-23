@@ -9,6 +9,12 @@ export function shareImporter(own: Importer): () => void {
   };
 }
 
+/** The one importer: `switch` leads it. */
+export function theImporter(): Importer {
+  if (!importer) throw new Error("The import is not ready yet");
+  return importer;
+}
+
 /** Whether conversations are being brought or taken back: nothing is tidied meanwhile. */
 export function isImporting(): boolean {
   return importer?.isBusy ?? false;

@@ -1,6 +1,7 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
+import { writeWhole } from "../write-file.js";
 
 const fileSchema = z.object({ version: z.literal(1), chats: z.array(z.string()) });
 
@@ -55,14 +56,9 @@ export class AllowedChats {
   }
 
   private async save(chats: ReadonlySet<string>): Promise<void> {
-    const written = this.writing.then(async () => {
-      await mkdir(path.dirname(this.file), { recursive: true, mode: 0o700 });
-      const temporary = `${this.file}.${process.pid}.tmp`;
-      const content = JSON.stringify({ version: 1, chats: [...chats] });
-      await writeFile(temporary, content, { mode: 0o600 });
-      await rename(temporary, this.file);
-      return undefined;
-    });
+    const written = this.writing.then(() =>
+      writeWhole(this.file, JSON.stringify({ version: 1, chats: [...chats] })),
+    );
     this.writing = written.catch(() => undefined);
     await written;
   }

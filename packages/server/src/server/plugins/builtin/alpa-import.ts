@@ -3,13 +3,14 @@ import type { Logger } from "pino";
 import type { AgentManager } from "../../agent/agent-manager.js";
 import type { AgentClient } from "../../agent/agent-sdk-types.js";
 import type { AgentStorage, StoredAgentRecord } from "../../agent/agent-storage.js";
+import type { AgentSubscriptions } from "../../agent/agent-subscriptions/index.js";
 import type { AgentTimeline, TimelineEntry } from "../../agent/timeline/index.js";
 import { buildConfigOverrides } from "../../persistence-hooks.js";
 import type { ScheduleService } from "../../schedule/service.js";
 import type { WorkspaceProvisioningService } from "../../session/workspace-provisioning/workspace-provisioning-service.js";
 import type { ProjectRegistry, WorkspaceRegistry } from "../../workspace-registry.js";
 import type { ScheduleCadence, ScheduleTarget } from "@getpaseo/protocol/schedule/types";
-import { setBeforeStoredAgentOpens } from "./alpa-open.js";
+import { setAgentIdReader, setBeforeStoredAgentOpens } from "./alpa-open.js";
 
 /**
  * Our fork's seam for `plugins/alpa`, which runs in this process: chats written with their past,
@@ -29,6 +30,7 @@ interface ImportHostDeps {
   workspaceRegistry: WorkspaceRegistry;
   workspaceProvisioning: WorkspaceProvisioningService;
   scheduleService: ScheduleService;
+  agentSubscriptions: Pick<AgentSubscriptions, "subscribe">;
   getClient(provider: string): AgentClient | undefined;
   logger: Logger;
 }
@@ -42,6 +44,7 @@ interface PlaceRequest {
   createdAt: string;
   updatedAt: string;
   archivedAt: string | null;
+  pinnedAt: string | null;
 }
 
 interface PausedScheduleRequest {
@@ -92,6 +95,7 @@ export function exposeImportHost(deps: ImportHostDeps): void {
       createdAt: input.createdAt,
       updatedAt: input.updatedAt,
       archivedAt: input.archivedAt,
+      pinnedAt: input.pinnedAt,
     }));
     return {
       cwd: workspace.cwd,
@@ -272,7 +276,22 @@ export function exposeImportHost(deps: ImportHostDeps): void {
       agentManager.getAgent(agentId) !== null ||
       agentManager.capturePreClosureActiveState(agentId).wasActive,
     copySession,
-    resumeSchedule: async (id: string) => void (await deps.scheduleService.resume(id)),
+    /** At its own next time, or at `at`: one already past runs once. */
+    resumeSchedule: async (id: string, at?: number) =>
+      void (await deps.scheduleService.resume(id, at === undefined ? undefined : new Date(at))),
+    pauseSchedule: async (id: string) => void (await deps.scheduleService.pause(id)),
+    /** The parent hears how the work its child is about to take up ends. */
+    followChild: async (parentAgentId: string, childAgentId: string) =>
+      void (await deps.agentSubscriptions.subscribe({
+        subscriberAgentId: parentAgentId,
+        targetAgentId: childAgentId,
+        boundToParent: true,
+        initialState: { kind: "starting" },
+      })),
+    stopTurn: async (agentId: string) => {
+      if (agentManager.hasInFlightRun(agentId)) await agentManager.cancelAgentRun(agentId);
+    },
+    setAgentIdReader,
     removeSchedule: (id: string) => deps.scheduleService.delete(id),
     beforeOpen: (run: (agentId: string) => Promise<void>) =>
       setBeforeStoredAgentOpens((agentId) =>

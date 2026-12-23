@@ -1,6 +1,7 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
+import { writeWhole } from "../write-file.js";
 
 const roomSchema = z.object({
   id: z.string(),
@@ -59,7 +60,7 @@ export class RoomStore {
   save(): Promise<void> {
     this.pending ??= this.writing.then(() => {
       this.pending = null;
-      return this.write(JSON.stringify(this.data));
+      return writeWhole(this.file(), JSON.stringify(this.data));
     });
     this.writing = this.pending.catch(() => undefined);
     return this.pending;
@@ -78,12 +79,5 @@ export class RoomStore {
       throw error;
     }
     this.data = fileSchema.parse(JSON.parse(text));
-  }
-
-  private async write(text: string): Promise<void> {
-    await mkdir(this.directory, { recursive: true, mode: 0o700 });
-    const temporary = `${this.file()}.${process.pid}.tmp`;
-    await writeFile(temporary, text, { mode: 0o600 });
-    await rename(temporary, this.file());
   }
 }

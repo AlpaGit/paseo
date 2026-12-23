@@ -1,5 +1,5 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
-import { copyFile, link, mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawnProcess } from "@getpaseo/plugin/server";
@@ -7,6 +7,7 @@ import { z } from "zod";
 import { passingCause } from "../accounts/failures.js";
 import { GOOGLE_TOKEN } from "../accounts/gemini-home.js";
 import { parseReset } from "../accounts/limits.js";
+import { joinLogins } from "../accounts/linked-login.js";
 import { clip, isAboutContent, type ImageRequest, type Outcome, type Size } from "./outcome.js";
 import { end, isTooLong, LineRpc, within } from "./rpc.js";
 
@@ -113,7 +114,7 @@ export async function makeGoogleImage(
     return failure(error instanceof Error ? error.message : String(error));
   } finally {
     if (child) await end(child);
-    if (folder) await remove(folder);
+    if (folder) await letGo(folder, launch.folder);
   }
 }
 
@@ -129,9 +130,19 @@ async function makeFolder(account: string): Promise<string> {
   const folder = await mkdtemp(path.join(account, PREFIX));
   const own = path.join(folder, GOOGLE_TOKEN);
   await mkdir(path.dirname(own), { recursive: true });
-  // Not every disk has links.
-  await link(token, own).catch(() => copyFile(token, own));
+  await joinLogins(own, token);
   return folder;
+}
+
+/** A login agy wrote anew during the image is the account's from now on. */
+async function letGo(folder: string, account: string): Promise<void> {
+  const token = path.join(account, GOOGLE_TOKEN);
+  // Gone meanwhile, the account was signed out, or it had none to begin with.
+  if (await stat(token).catch(() => null))
+    await joinLogins(token, path.join(folder, GOOGLE_TOKEN)).catch((error: unknown) =>
+      console.warn("[images] a renewed login of agy was not kept", error),
+    );
+  await remove(folder);
 }
 
 async function removeStale(account: string): Promise<void> {

@@ -17,6 +17,7 @@ import {
   remoteSettledToken,
   isRemoteSnapshotActive,
 } from "../host-operations/index.js";
+import { goesOnAfterFailure } from "../../plugins/builtin/alpa-resume.js";
 import {
   formatSubscriptionNotificationBody,
   subscriptionNotificationEvents,
@@ -976,6 +977,24 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       return `err:${errorDetail ?? ""}`;
     }
 
+    /** Until it is known the target stays awaited, so that nobody up the tree is told it is over. */
+    async function isTargetResumed(
+      event: Extract<SubscriptionObservationEvent, { kind: "outcome" }>,
+    ): Promise<boolean> {
+      const { targetAgentId, targetServerId, subscriberAgentId } = watch.record;
+      if (targetServerId !== null || event.reason === "was canceled" || !event.turnId) return false;
+      const hadPendingHandoff = watch.pendingHandoff;
+      watch.pendingHandoff = true;
+      refreshAwaitedCounts([subscriberAgentId]);
+      try {
+        const resumed = await goesOnAfterFailure(targetAgentId, event.turnId, signal);
+        if (resumed) watch.wasActive = true;
+        return resumed;
+      } finally {
+        watch.pendingHandoff = hadPendingHandoff;
+      }
+    }
+
     async function handleErrorOutcomeEvent(
       event: Extract<SubscriptionObservationEvent, { kind: "outcome" }>,
     ): Promise<void> {
@@ -994,6 +1013,10 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       }
       if (token === watch.record.lastNotifiedTurnId) {
         markSettledWithoutNotify();
+        return;
+      }
+      if (await isTargetResumed(event)) {
+        refreshAwaitedCounts([watch.record.subscriberAgentId]);
         return;
       }
       const reason: SubscriptionNotificationReason =

@@ -20,6 +20,20 @@ export function setBeforeStoredAgentOpens(run: BeforeOpen): () => void {
   };
 }
 
+let readAgentId: (id: string) => string = (id) => id;
+
+export function setAgentIdReader(read: (id: string) => string): () => void {
+  readAgentId = read;
+  return () => {
+    if (readAgentId === read) readAgentId = (id) => id;
+  };
+}
+
+/** The agent a tool is asked for: one that came from a1pa still knows the others by their ids there. */
+export function readToolAgentId(id: string): string {
+  return readAgentId(id);
+}
+
 /**
  * Runs before a stored agent opens a session it will write to: `plugins/alpa` gives a chat imported
  * from a1pa its own copy of the session then. See FORK.md.

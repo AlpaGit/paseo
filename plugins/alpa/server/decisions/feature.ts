@@ -14,6 +14,7 @@ import {
 import { resolveHome } from "../accounts/store.js";
 import { whenDaemonStarts } from "../start.js";
 import { answerIsAsking } from "./blocking.js";
+import { provideForSwitch } from "./for-switch.js";
 import { ASK_DESCRIPTION, askInput } from "./prompt.js";
 import { DecisionsRuntime } from "./runtime.js";
 import { DecisionStore } from "./store.js";
@@ -38,6 +39,10 @@ export function contributeDecisions(server: PluginServerContext): PluginCleanup 
     runtime
       .daemonStarted(paseo)
       .catch((error: unknown) => console.warn("[decisions] could not recover", error));
+  });
+
+  const stopSwitch = provideForSwitch({
+    takeQuestions: (...input) => runtime.take(...input),
   });
 
   const ask = defineAgentTool({
@@ -88,6 +93,7 @@ export function contributeDecisions(server: PluginServerContext): PluginCleanup 
   });
 
   return () => {
+    stopSwitch();
     stopWaiting();
     void stopSettings();
   };

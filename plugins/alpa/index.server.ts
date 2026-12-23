@@ -10,6 +10,7 @@ import { contributeImport } from "./server/import/feature.js";
 import { contributeSkills } from "./server/skills/feature.js";
 import { contributeRooms } from "./server/rooms/feature.js";
 import { contributeGoal } from "./server/goal/feature.js";
+import { contributeSwitch } from "./server/switch/feature.js";
 import { contributeTidy } from "./server/tidy/feature.js";
 import { withOwnPaseo } from "./server/own-paseo.js";
 import { contributeStart } from "./server/start.js";
@@ -27,6 +28,8 @@ const features = [
   contributeSkills,
   contributeRooms,
   contributeGoal,
+  // After the import, which it leads.
+  contributeSwitch,
   // After the import, which it watches.
   contributeTidy,
   contributeStart,

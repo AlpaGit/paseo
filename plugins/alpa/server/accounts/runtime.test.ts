@@ -28,12 +28,18 @@ const FOREIGN: Outcome = {
 };
 
 let home: string;
+const running: { runtime: AccountsRuntime; store: AccountStore }[] = [];
 beforeEach(async () => {
   vi.useFakeTimers({ now: START, toFake: ["setTimeout", "clearTimeout", "Date"] });
   home = await mkdtemp(path.join(tmpdir(), "alpa-runtime-"));
 });
 afterEach(async () => {
   vi.useRealTimers();
+  for (const { runtime, store } of running.splice(0)) {
+    await runtime.dispose();
+    // Written after what a test left on its way to the disk.
+    await store.update("nobody", {});
+  }
   await rm(home, { recursive: true, force: true });
 });
 
@@ -95,6 +101,7 @@ async function scenario(options: {
       if (!offline) throw new Error(message, { cause: error });
     },
   });
+  running.push({ runtime, store });
   /** Paseo takes no message, or takes it and its answer is lost; `quiet` only expects errors. */
   let offline: "refused" | "answer lost" | "quiet" | null = null;
   const taken = new Set<string>();
@@ -200,6 +207,17 @@ async function scenario(options: {
         paseo,
         turns.map((handed) => Object.assign({ agentId: agent.id }, handed)),
       ),
+    rejoin: () => runtime.rejoin(paseo),
+    /** What the daemon asks before it tells a parent that the turn failed. */
+    goesOn: () => {
+      const answers: unknown[] = [];
+      const host = Reflect.get(globalThis, Symbol.for("paseo.fork.alpa.resume"));
+      host(agent.id, "t", new AbortController().signal).then(
+        (goesOn: boolean) => answers.push(goesOn),
+        (error: Error) => answers.push(error.message),
+      );
+      return answers;
+    },
     stopsWaiting: () => runtime.stopWaiting(agent.id),
     switches,
     providers,
@@ -697,6 +715,40 @@ test("an agent that died before it did anything is given the message again", asy
   expect(chat.sent[1]).not.toContain("Refactor the parser");
 });
 
+test("a parent is not told of a limit its child gets past by itself, after a restart too", async () => {
+  const usage = { claude: { usedPct: 100, resetsAt: START + HOUR } };
+  const chat = await scenario({ usage });
+  // Paseo may ask before this plugin hears of the end.
+  const first = chat.goesOn();
+  await chat.turnEnds(LIMIT);
+  const second = chat.goesOn();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect([first, second]).toEqual([[], []]);
+
+  await chat.runtime.dispose();
+  await vi.waitFor(() => expect(first).toEqual(["The accounts are reloading"]));
+  const next = await scenario({ usage, restarted: { metadata: chat.agent.metadata } });
+  const again = next.goesOn();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(again).toEqual([]);
+  await afterReset();
+  await vi.waitFor(() => expect(again).toEqual([true]));
+  expect(next.sent).toHaveLength(1);
+});
+
+test("a parent is told at once of a refusal, and of a limit once the user stops the wait", async () => {
+  const chat = await scenario({ usage: { claude: { usedPct: 100, resetsAt: START + HOUR } } });
+  await chat.turnEnds({ kind: "failed", error: { message: "The prompt is too long" } });
+  const refused = chat.goesOn();
+  await vi.waitFor(() => expect(refused).toEqual([false]));
+  await chat.turnEnds(LIMIT);
+  const limited = chat.goesOn();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(limited).toEqual([]);
+  await chat.stopsWaiting();
+  await vi.waitFor(() => expect(limited).toEqual([false]));
+});
+
 const HANDED: Omit<TurnToResume, "agentId"> = {
   key: "move-1-01a2",
   why: "cut",
@@ -758,6 +810,21 @@ test("what the user writes first takes the resume's place, and the queue still f
   await vi.waitFor(() => expect(told).toEqual([HANDED.key]));
   expect(chat.sent).toEqual([]);
   stop();
+});
+
+test("a chat opened before a1pa let go of its account is on it for its next turn", async () => {
+  const chat = await scenario({ usage: { claude: { usedPct: 5 } } });
+  const folder = path.join(home, "a1pa");
+  const adopted = { connector: "claude", folder, isOpen: false };
+  const account = { id: "claude-a1pa", kind: "claude", name: "Perso", manualOnly: false } as const;
+  await chat.store.adopt([{ ...account, folder, adopted }], { settings: null, preferred: {} });
+  chat.agent.metadata[ACCOUNT_KEY] = "claude-a1pa";
+  await chat.opens();
+  expect(chat.launch()).toEqual({});
+  await chat.store.open();
+  await chat.rejoin();
+  expect(chat.launch()).toMatchObject({ CLAUDE_SECURESTORAGE_CONFIG_DIR: folder });
+  expect(chat.account()).toBe("claude-a1pa");
 });
 
 test("many turns of a1pa's start one after the other", async () => {

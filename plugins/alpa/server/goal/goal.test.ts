@@ -24,6 +24,7 @@ import { readReport } from "../../shared/review/report.js";
 import { answerIsAsking, questionClosed } from "../decisions/blocking.js";
 import { contributeStart } from "../start.js";
 import { contributeGoal } from "./feature.js";
+import { followGoal, pauseGoals, takeGoal } from "./for-switch.js";
 
 // Real files: a disk busy with a build answers late, and that is no failure.
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
@@ -183,6 +184,7 @@ function createHost(timeline: SqliteTimelineBackend) {
 
   return {
     agent,
+    paseo,
     received,
     reviewers,
     notified,
@@ -437,4 +439,33 @@ test("a goal's turns are reviewed together, once it is met", async () => {
   expect(prompt).toContain("b.ts");
   await host.reviewerEnds("1. wrong");
   await until(() => expect(host.received).toHaveLength(3));
+});
+
+test("a goal brought from a1pa waits for the turn that goes on, a restart included", async () => {
+  await host.start();
+  await host.userWrites("Ship it");
+  await host.turnEnds([edit("a.ts")]);
+  const goal = { objective: "Ship it", state: "on", reason: null } as const;
+  expect(await takeGoal(host.paseo, host.agent.id, goal)).toBe(true);
+  await host.call("goal.limit", { maxTurns: 9 });
+  await host.start();
+  expect(await takeGoal(host.paseo, host.agent.id, goal)).toBe(true);
+  expect(host.goal()).toMatchObject({ step: "waiting", maxTurns: 9 });
+  expect([...host.received, ...host.reviewers]).toEqual([]);
+
+  await host.userWrites("Go on");
+  expect(await takeGoal(host.paseo, host.agent.id, goal)).toBe(false);
+  await host.turnEnds();
+  await host.reviewerEnds(more);
+  await until(() => expect(host.received).toHaveLength(1));
+  expect(host.goal()).toMatchObject({ turns: 1 });
+
+  await pauseGoals([host.agent.id]);
+  await host.turnEnds();
+  expect(host.goal()).toMatchObject({ state: "paused" });
+  expect(await takeGoal(host.paseo, host.agent.id, { ...goal, objective: "Ship 2" })).toBe(true);
+  expect(host.goal()).toMatchObject({ state: "on", objective: "Ship 2", turns: 1 });
+  await followGoal(host.paseo, host.agent.id);
+  expect((await host.reviewer()).prompt).toContain("Ship 2");
+  expect(host.received).toHaveLength(1);
 });

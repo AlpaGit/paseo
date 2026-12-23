@@ -11,20 +11,37 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { currentVersion, runningVersion, takeData, versionsFolder } from "./versions.mjs";
+import {
+  currentVersion,
+  runningVersion,
+  showProgram,
+  takeData,
+  versionsFolder,
+} from "./versions.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const server = path.join(root, "packages/server");
-const home = path.resolve(process.env.ALPA_HOME ?? path.join(root, "../paseo-home"));
-const listen = `127.0.0.1:${process.env.ALPA_PORT ?? 6777}`;
+const home = path.resolve(
+  process.env.ALPA_HOME ?? path.join(path.dirname(versionsFolder(root)), "paseo-home"),
+);
+const port = process.env.ALPA_PORT ?? "6777";
+const listen = `127.0.0.1:${port}`;
+// The one the user started, when it handed over to the version in use.
+const { ALPA_LAUNCHER: launcher = fileURLToPath(import.meta.url), ...ownEnv } = process.env;
 const url = `http://${listen}`;
 const has = (option) => process.argv.includes(option);
 const daemonEnv = {
-  ...process.env,
+  ...ownEnv,
   PASEO_HOME: home,
   PASEO_LISTEN: listen,
   PASEO_WEB_UI_ENABLED: "true",
   PASEO_LOCAL_MODELS_DIR: path.join(home, "models"),
+  // What shows this app when a1pa, which gave it its work, is started by habit.
+  ALPA_SHOW: JSON.stringify([
+    process.execPath,
+    showProgram(home),
+    ...(has("--web") ? ["--web"] : []),
+  ]),
 };
 
 /** Whether the app would connect: the page is served a moment before connections are taken. */
@@ -105,7 +122,7 @@ function electron(...options) {
 
 async function startDaemon() {
   prepareHome();
-  takeData({ home, root, log: console.log });
+  takeData({ home, root, launcher, port, log: console.log });
   const module = path.join(server, "dist/server/server/daemon-instance.js");
   const { startDaemonInstance } = await import(pathToFileURL(module).href);
   await startDaemonInstance({
@@ -120,7 +137,7 @@ async function startDaemon() {
 
 function runDaemonHere() {
   prepareHome();
-  takeData({ home, root, log: console.log });
+  takeData({ home, root, launcher, port, log: console.log });
   const daemon = spawn(process.execPath, ["dist/scripts/supervisor-entrypoint.js"], {
     cwd: server,
     stdio: "inherit",
@@ -158,10 +175,10 @@ async function versionToStart() {
 if (!has("--here")) {
   const version = await versionToStart();
   if (path.resolve(version) !== root) {
-    const launcher = path.join(version, "scripts/alpa/start.mjs");
-    const { status } = spawnSync(process.execPath, [launcher, ...process.argv.slice(2), "--here"], {
+    const its = path.join(version, "scripts/alpa/start.mjs");
+    const { status } = spawnSync(process.execPath, [its, ...process.argv.slice(2), "--here"], {
       stdio: "inherit",
-      env: { ...process.env, ALPA_HOME: home },
+      env: { ...process.env, ALPA_HOME: home, ALPA_LAUNCHER: launcher },
     });
     process.exit(status ?? 1);
   }

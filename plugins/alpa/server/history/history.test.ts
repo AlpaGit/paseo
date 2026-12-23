@@ -11,6 +11,7 @@ import {
   type DaemonDatabase,
 } from "../../../../packages/server/src/server/database/index.js";
 import { createTestLogger } from "../../../../packages/server/src/test-utils/test-logger.js";
+import { agentIdOf } from "../import/plan.js";
 import type { MessageSearchEvent } from "../../shared/history/contracts.js";
 import { HistoryIndex } from "./history-index.js";
 import { searchMessages } from "./messages.js";
@@ -187,6 +188,16 @@ test("names the conversation when the ID given does not", async () => {
   expect(await call("read", { agentId: "agent-b" })).toContain("agent-b");
   await expect(call("read", { agentId: "agent-" })).rejects.toThrow("starts several agent IDs");
   await expect(call("read", { agentId: "zzz" })).rejects.toThrow('agent "zzz"');
+});
+
+test("takes the ID a conversation had in a1pa", async () => {
+  record(agentIdOf("01a29e7403e6e090"), [user("venu de a1pa")]);
+  record("agent-b", [user("né ici, pas venu")]);
+  const agentId = "01a29e7403e6e090";
+  expect(await call("read", { agentId })).toContain("venu de a1pa");
+  const found = await call("search", { query: "venu", agentId });
+  expect(found).toContain("venu de a1pa");
+  expect(found).not.toContain("agent-b");
 });
 
 test("finds words in every conversation, whatever their order, case and accents", async () => {

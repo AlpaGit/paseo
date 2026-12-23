@@ -1,6 +1,7 @@
 // Which built version of our fork starts. `update.mjs` builds each one in a folder of its own and only
 // names it here once it is checked, so the version in use is never written to.
 import {
+  copyFileSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -12,6 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 /** Beside the repository: a worktree inside it would be searched and watched with it. */
 export function versionsFolder(root, env = process.env) {
@@ -30,9 +32,9 @@ function readRoot(file) {
   return existsSync(path.join(root, "scripts/alpa/start.mjs")) ? root : null;
 }
 
-function writeRoot(file, root) {
+function writeRoot(file, root, more = {}) {
   mkdirSync(path.dirname(file), { recursive: true });
-  writeFileSync(`${file}.tmp`, `${JSON.stringify({ root }, null, 2)}\n`);
+  writeFileSync(`${file}.tmp`, `${JSON.stringify({ root, ...more }, null, 2)}\n`);
   renameSync(`${file}.tmp`, file);
 }
 
@@ -42,7 +44,11 @@ export const setCurrentVersion = (folder, root) => writeRoot(path.join(folder, C
 
 /** The version whose daemon was last started on this data, which may still be at work. */
 export const runningVersion = (home) => readRoot(path.join(home, RUNNING));
-const setRunningVersion = (home, root) => writeRoot(path.join(home, RUNNING), root);
+const setRunningVersion = (home, root, start) => writeRoot(path.join(home, RUNNING), root, start);
+
+const SHOW = "alpa-show.mjs";
+/** The program that shows this app whatever its version, for others to keep. */
+export const showProgram = (home) => path.join(home, SHOW);
 
 // A version can convert the data, and the one before it then refuses to start on it. So the first start
 // of another version keeps what the last one left, in a folder beside the data named after that version.
@@ -53,7 +59,9 @@ const keptData = (home, root) => path.join(keptFolder(home), path.basename(root)
 
 /** Not kept: what is ours to convert, what is made again, and what is too big to copy. */
 const NOT_KEPT = new Set(
-  "alpa desktop models paseo.pid run runtime terminal-worker worktrees".split(" ").concat(RUNNING),
+  "alpa desktop models paseo.pid run runtime terminal-worker worktrees"
+    .split(" ")
+    .concat(RUNNING, SHOW),
 );
 const dataEntries = (folder) =>
   readdirSync(folder).filter((name) => !NOT_KEPT.has(name) && !name.endsWith(".log"));
@@ -78,16 +86,17 @@ function keepData(home, root) {
 
 /**
  * Before the daemon of `root` starts: names it as the one at work, and keeps the data another version
- * left.
+ * left. `launcher` is what the user starts, and `port` where it listens.
  */
-export function takeData({ home, root, log }) {
+export function takeData({ home, root, launcher, port, log }) {
   const last = runningVersion(home);
   const used = ["paseo.db", "agents"].some((name) => existsSync(path.join(home, name)));
   if (used && (!last || path.resolve(last) !== path.resolve(root))) {
     log("Another version starts: keeping a copy of the data first...");
     log(`Kept in ${keepData(home, last ?? FIRST)}`);
   }
-  setRunningVersion(home, root);
+  setRunningVersion(home, root, { launcher, port });
+  copyFileSync(fileURLToPath(new URL("show.mjs", import.meta.url)), showProgram(home));
 }
 
 /** Puts back the data as `root` left it, null when none is kept. What is there now is kept too. */
@@ -100,6 +109,7 @@ export function restoreData({ home, root }) {
     rmSync(path.join(home, name), { recursive: true, force: true });
   for (const name of readdirSync(kept))
     cpSync(path.join(kept, name), path.join(home, name), { recursive: true });
-  setRunningVersion(home, root);
+  const { launcher, port } = JSON.parse(readFileSync(path.join(home, RUNNING), "utf8"));
+  setRunningVersion(home, root, { launcher, port });
   return kept;
 }

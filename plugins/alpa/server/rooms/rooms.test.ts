@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import type { AgentToolContext, PluginHandlerContext } from "@getpaseo/plugin/server";
 import { IMPORT_KEY } from "../../shared/import/contracts.js";
 import type { RoomEvent } from "../../shared/rooms/contracts.js";
+import { agentIdOf } from "../import/plan.js";
 import { RoomLog } from "./log.js";
 import { RoomsRuntime } from "./runtime.js";
 import { RoomStore } from "./store.js";
@@ -284,4 +285,11 @@ test("tells both sides of a long exchange, and starts again when the user speaks
   expect(last()).toEqual({ type: "exchange", exchange: null });
   expect(await rooms.post(as("alice"), "@carol ping")).not.toContain("do not answer");
   expect(events.filter((event) => event.type === "posted")).toHaveLength(22);
+});
+
+test("reaches a member named by the ID its chat had in a1pa", async () => {
+  const id = agentIdOf("01a29e7403e6e090");
+  chats[id] = { title: "Dora" };
+  await open().post(as("alice"), "@01a29e7403e6e090 bonjour");
+  expect(sent.map(({ to }) => to)).toEqual([id]);
 });

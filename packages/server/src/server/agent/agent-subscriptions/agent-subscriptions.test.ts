@@ -591,6 +591,50 @@ describe("AgentSubscriptions durable lifecycle", () => {
     expect(errNotice?.text).toContain("Error: Rate limit exceeded (429)");
   });
 
+  test("a failure the target resumes from by itself is told only if it stays the end", async () => {
+    const h = createHarness();
+    const subs = h.makeSubscriptions();
+    activeInstances.push(subs);
+    await subs.start();
+    const answers: ((goesOn: boolean) => void)[] = [];
+    const seam = Symbol.for("paseo.fork.alpa.resume");
+    Reflect.set(globalThis, seam, () => new Promise((resolve) => answers.push(resolve)));
+    try {
+      h.setRootWork("child", true);
+      await subs.subscribe({
+        subscriberAgentId: "parent",
+        targetAgentId: "child",
+        initialState: { kind: "active" },
+      });
+      await vi.waitFor(() => h.streamFor("parent", "child"));
+      const fail = (turnId: string) => {
+        h.setRootWork("child", false);
+        h.streamFor("parent", "child").push({
+          kind: "outcome",
+          status: "error",
+          final: makeSnapshot("child", { status: "error", lastError: "Limit" }),
+          lastMessage: null,
+          error: "Limit",
+          turnId,
+        });
+      };
+      fail("t1");
+      await vi.waitFor(() => expect(answers).toHaveLength(1));
+      expect(subs.awaitedCount("parent")).toBe(1);
+      h.setRootWork("child", true);
+      answers[0]!(true);
+      fail("t2");
+      await vi.waitFor(() => expect(answers).toHaveLength(2));
+      expect(h.delivered).toEqual([]);
+      answers[1]!(false);
+      await vi.waitFor(() => expect(h.delivered).toHaveLength(1));
+      expect(h.delivered[0]?.text).toContain("Error: Limit");
+      await vi.waitFor(() => expect(subs.awaitedCount("parent")).toBe(0));
+    } finally {
+      Reflect.deleteProperty(globalThis, seam);
+    }
+  });
+
   test("ReportTracker suppresses duplicate idle notice while keeping durable subscription alive", async () => {
     const h = createHarness();
     const subs = h.makeSubscriptions();

@@ -15,6 +15,7 @@ import { beforeLastRequest, endOf, readChat, readStretch } from "../review/readi
 import type { Reviewers } from "../review/reviewer.js";
 import type { ReviewRuntime } from "../review/runtime.js";
 import { shorten } from "../review/text.js";
+import type { GoalToTake } from "./for-switch.js";
 import { goalHost } from "./host.js";
 import {
   AGAIN,
@@ -117,6 +118,7 @@ export class GoalRuntime {
       step: "working",
       limited: false,
       countedFrom: turns,
+      moving: null,
     });
     const situation = await situationOf(paseo, agentId);
     if (!situation) return this.forget(agentId);
@@ -143,7 +145,7 @@ export class GoalRuntime {
     this.checks.get(agentId)?.abort();
     const goal = this.goal(agentId);
     if (!goal) return;
-    if (goal.state === "on") return this.change(agentId, { step: "working" });
+    if (goal.state === "on") return this.change(agentId, { step: "working", moving: null });
     if (goal.state !== "blocked") return;
     // Their message may give what was missing.
     const { hasUser } = await this.history((store) => readStretch(store, agentId, { turnId }));
@@ -200,10 +202,45 @@ export class GoalRuntime {
         if (goal.reviewerId) await this.deps.reviewers.putAway(paseo, goal.reviewerId);
         await this.change(agentId, { reviewerId: null });
         if (goal.message) return this.deliver(paseo, agentId);
-        // A failed turn stays the accounts' or the user's to resume.
-        if (goal.step !== "failed") await this.check(paseo, agentId);
+        // A failed turn stays the accounts' or the user's to resume, a taken one the move's.
+        if (goal.step !== "failed" && !goal.moving) await this.check(paseo, agentId);
       }),
     );
+  }
+
+  /** See `GoalsForSwitch`. */
+  async take(paseo: Paseo, agentId: string, given: GoalToTake): Promise<boolean> {
+    const situation = await situationOf(paseo, agentId);
+    if (!situation) return false;
+    const before = this.goal(agentId);
+    if (!before || before.moving === "left") {
+      const { workspaceId = null } = paseo.agents.ref(agentId).current() ?? {};
+      const from = await this.history((store) => beforeLastRequest(store, agentId));
+      const { objective, state, reason } = given;
+      await this.start(agentId, workspaceId, objective, from, {
+        state,
+        reason,
+        turns: before?.turns ?? 0,
+        countedFrom: before?.turns ?? 0,
+        maxTurns: before?.maxTurns ?? null,
+        ...(state === "on" ? { step: "waiting", moving: "taken" } : {}),
+      });
+    }
+    const goal = this.goal(agentId);
+    if (goal?.state !== "on" || goal.moving !== "taken") return false;
+    if (!situation.held) return true;
+    await this.change(agentId, { step: situation.held, moving: null });
+    return false;
+  }
+
+  async followTaken(paseo: Paseo, agentId: string): Promise<void> {
+    if (this.goal(agentId)?.moving !== "taken") return;
+    await this.change(agentId, { moving: null });
+    await this.check(paseo, agentId);
+  }
+
+  async giveBack(agentId: string): Promise<void> {
+    await this.change(agentId, { state: "paused", limited: false, message: null, moving: "left" });
   }
 
   /** What was under way starts over with the daemon. */
@@ -331,6 +368,7 @@ export class GoalRuntime {
     workspaceId: string | null,
     objective: string,
     from: number,
+    known: Partial<Goal> = {},
   ): Promise<void> {
     this.checks.get(agentId)?.abort();
     this.deps.store.goals[agentId] = {
@@ -351,6 +389,8 @@ export class GoalRuntime {
       declared: null,
       reviewerId: null,
       message: null,
+      moving: null,
+      ...known,
     };
     await this.change(agentId, {});
   }

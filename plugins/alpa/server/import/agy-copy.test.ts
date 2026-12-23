@@ -1,5 +1,5 @@
 import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
-import { mkdir, readdir, readFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -93,4 +93,24 @@ test("a1pa's folder is the same after a copy, with its session open and once it 
   await copyAgySession({ id: "s", home }, path.join(root, "two"));
   expect(await files()).toEqual(closed);
   expect(numbersIn(path.join(root, "two"))).toEqual([{ n: 11, count: 1 }]);
+});
+
+test("a copy that fails leaves nothing half made, and the next one is whole", async () => {
+  const db = openSource();
+  db.exec("INSERT INTO steps VALUES (1, 11, zeroblob(3000))");
+  db.close();
+  await mkdir(path.join(home, "brain", "s", "images"), { recursive: true });
+  await writeFile(path.join(home, "brain", "s", "images", "one.png"), "png");
+  const target = path.join(root, "copy");
+  // Its place is taken, as a full disk would refuse it.
+  await mkdir(target);
+  await writeFile(path.join(target, "brain"), "");
+  await expect(copyAgySession({ id: "s", home }, target)).rejects.toThrow();
+  expect(await readdir(path.join(target, "conversations"))).toEqual([]);
+
+  await rm(path.join(target, "brain"));
+  await copyAgySession({ id: "s", home }, target);
+  expect(await readdir(path.join(target, "brain"))).toEqual(["s"]);
+  expect(await readFile(path.join(target, "brain", "s", "images", "one.png"), "utf8")).toBe("png");
+  expect(numbersIn(target)).toEqual([{ n: 11, count: 1 }]);
 });
