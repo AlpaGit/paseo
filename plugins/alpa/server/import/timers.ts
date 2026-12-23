@@ -18,6 +18,8 @@ export interface PlannedTimer {
   chat: string | null;
   every: Every;
   runsInA1pa: boolean;
+  /** When it next runs there. */
+  next: number | null;
   schedule: NewSchedule;
 }
 
@@ -53,6 +55,7 @@ export function planTimers(
         chat: chat.title,
         every: wake.every,
         runsInA1pa: !wake.paused,
+        next: wake.next ?? null,
         schedule: {
           prompt: wake.text,
           target: { type: "agent", agentId: agentIdOf(chat.id) },
@@ -73,6 +76,7 @@ export function planTimers(
       chat: null,
       every: task.every,
       runsInA1pa: !task.paused,
+      next: task.next,
       schedule: {
         prompt: task.text,
         target: {

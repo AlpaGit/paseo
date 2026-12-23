@@ -1,16 +1,6 @@
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import {
-  cp,
-  mkdir,
-  open,
-  readdir,
-  realpath,
-  rename,
-  rm,
-  stat,
-  type FileHandle,
-} from "node:fs/promises";
+import { cp, mkdir, open, readdir, realpath, rm, stat, type FileHandle } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -18,6 +8,8 @@ import type { NativeSession } from "../../shared/import/contracts.js";
 import { googleSessionFolder } from "../accounts/gemini-home.js";
 import type { Header } from "./format.js";
 import type { SessionHandle } from "./host.js";
+import type { Need } from "./room.js";
+import { replaceFile } from "../write-file.js";
 
 const UUID = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl(?:\.zst)?$/u;
 
@@ -49,24 +41,24 @@ async function list(directory: string): Promise<string[]> {
   }
 }
 
-async function claudeSessions(home: string): Promise<Set<string>> {
-  const found = new Set<string>();
+async function claudeSessions(home: string): Promise<Map<string, string>> {
+  const found = new Map<string, string>();
   const projects = path.join(home, "projects");
   for (const project of await list(projects)) {
     for (const file of await list(path.join(projects, project))) {
       const id = UUID.exec(file)?.[1];
-      if (id) found.add(id);
+      if (id) found.set(id, path.join(projects, project, file));
     }
   }
   return found;
 }
 
-async function codexSessions(home: string): Promise<Set<string>> {
-  const found = new Set<string>();
+async function codexSessions(home: string): Promise<Map<string, string>> {
+  const found = new Map<string, string>();
   async function walk(directory: string, depth: number): Promise<void> {
     for (const name of await list(directory)) {
       const id = UUID.exec(name)?.[1];
-      if (id) found.add(id);
+      if (id) found.set(id, path.join(directory, name));
       // sessions/<year>/<month>/<day>/
       else if (depth < 3) await walk(path.join(directory, name), depth + 1);
     }
@@ -87,10 +79,10 @@ async function exists(file: string): Promise<boolean> {
   );
 }
 
-/** The sessions of Paseo's own CLIs, listed once for a whole import. */
+/** The files of the sessions of Paseo's own CLIs, by id, listed once for a whole import. */
 export interface SessionIndex {
-  claude: ReadonlySet<string>;
-  codex: ReadonlySet<string>;
+  claude: ReadonlyMap<string, string>;
+  codex: ReadonlyMap<string, string>;
 }
 
 export async function indexSessions(homes: CliHomes): Promise<SessionIndex> {
@@ -125,6 +117,47 @@ export async function findSessions(
     }
   }
   return found;
+}
+
+async function sizeOf(file: string): Promise<number> {
+  try {
+    return (await stat(file)).size;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return 0;
+    throw error;
+  }
+}
+
+async function folderSize(folder: string): Promise<number> {
+  let total = 0;
+  for (const entry of await readdir(folder, { withFileTypes: true }).catch(() => [])) {
+    const inside = path.join(folder, entry.name);
+    total += entry.isDirectory() ? await folderSize(inside) : await sizeOf(inside);
+  }
+  return total;
+}
+
+/** Codex packs the sessions it put away: a copy is written unpacked. */
+const PACKED = 10;
+
+/** What the copy of a session takes, where its CLI keeps them. */
+export async function sessionNeed(
+  { cli, id, home }: NativeSession,
+  homes: CliHomes,
+  index?: SessionIndex,
+): Promise<Need> {
+  if (cli === "antigravity") {
+    const database = agyDatabase(home, id);
+    const sizes = await Promise.all([
+      sizeOf(database),
+      sizeOf(`${database}-wal`),
+      folderSize(path.join(home, "brain", id)),
+    ]);
+    return { folder: homes.antigravity, bytes: sizes.reduce((sum, size) => sum + size, 0) };
+  }
+  const file = (index ?? (await indexSessions(homes)))[cli].get(id);
+  const bytes = file ? await sizeOf(file) : 0;
+  return { folder: homes[cli], bytes: file?.endsWith(".zst") ? bytes * PACKED : bytes };
 }
 
 interface Sqlite {
@@ -247,8 +280,12 @@ export async function copyAgySession(
   if (from === to) throw new Error("Paseo's Antigravity uses a1pa's own folder");
 
   const draft = `${copy}.import`;
-  const drop = () =>
-    Promise.all(["", "-wal", "-shm"].map((end) => rm(draft + end, { force: true })));
+  const brain = path.join(target, "brain", id);
+  const brainDraft = `${brain}.import`;
+  const drop = async () => {
+    await Promise.all(["", "-wal", "-shm"].map((end) => rm(draft + end, { force: true })));
+    await rm(brainDraft, { recursive: true, force: true });
+  };
   try {
     for (let tries = 1; ; tries += 1) {
       await drop();
@@ -258,9 +295,14 @@ export async function copyAgySession(
     }
     const artifacts = path.join(session.home, "brain", id);
     if (await exists(artifacts)) {
-      await cp(artifacts, path.join(target, "brain", id), { recursive: true });
+      // Copied, not linked: nothing shows that agy never writes again in a file of its own.
+      await cp(artifacts, brainDraft, { recursive: true });
+      // Without its database beside it, what is there is left from a copy that was cut.
+      await rm(brain, { recursive: true, force: true });
+      await replaceFile(brainDraft, brain);
     }
-    await rename(draft, copy);
+    // Last: a session is there once its database is.
+    await replaceFile(draft, copy);
   } finally {
     await drop();
   }

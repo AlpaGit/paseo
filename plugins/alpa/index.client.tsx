@@ -7,6 +7,7 @@ import { contributeHistory } from "./client/history/feature.js";
 import { contributeImages } from "./client/images/feature.js";
 import { contributeImport } from "./client/import/feature.js";
 import { contributeSkills } from "./client/skills/feature.js";
+import { contributeSwitch } from "./client/switch/feature.js";
 import { contributeTidy } from "./client/tidy/feature.js";
 import { contributeRooms } from "./client/rooms/feature.js";
 import { contributeGoal } from "./client/goal/feature.js";
@@ -19,6 +20,7 @@ const features = [
   contributeDiscord,
   contributeHistory,
   contributeImport,
+  contributeSwitch,
   contributeImages,
   contributeSkills,
   contributeTidy,

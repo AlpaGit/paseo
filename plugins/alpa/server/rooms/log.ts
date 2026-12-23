@@ -1,7 +1,8 @@
-import { mkdir, open, rename, rm, stat } from "node:fs/promises";
+import { mkdir, open, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { authorSchema, type Post } from "../../shared/rooms/contracts.js";
+import { replaceFile } from "../write-file.js";
 
 const lineSchema = z.object({ time: z.number(), author: authorSchema, text: z.string() });
 type Line = z.infer<typeof lineSchema>;
@@ -120,7 +121,7 @@ export class RoomLog {
     const replaced = this.size(roomId).then(async (end) => {
       if (before !== null && end !== before) return end;
       await mkdir(this.directory, { recursive: true, mode: 0o700 });
-      await rename(log.file, this.file(roomId));
+      await replaceFile(log.file, this.file(roomId));
       isReplaced = true;
       return log.size;
     });

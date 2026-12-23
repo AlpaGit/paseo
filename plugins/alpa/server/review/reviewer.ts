@@ -8,9 +8,19 @@ import { pluginMessageId } from "../message-origin.js";
 type Paseo = PluginHandlerContext["paseo"];
 type Ended = PluginHookPayload<"agent.turn.after">;
 type Outcome = { reply: string } | { failure: string };
+/** The turns the accounts resume, by agent: from `until` on, or already resumed when unbounded. */
+type Waits = Readonly<Record<string, { until: number }>>;
 
 /** Replies one reviewer may give before the next is asked. */
 const TRIES = 3;
+/** After a failed turn, the accounts may read the usage before they say when they resume it. */
+const DECIDED_MS = 30_000;
+/** From the hour they gave to the turn it starts. */
+const LATE_MS = 60_000;
+/** Longer than this, the next model answers sooner. */
+const PATIENCE_MS = 10 * 60_000;
+/** Longer timers fire at once in Node. */
+const LONGEST_MS = 2 ** 31 - 1;
 
 export interface ReviewRequest<Result> {
   /** The chat it is for, whose login it runs on. */
@@ -42,7 +52,12 @@ export interface Review<Result> {
 export class Reviewers {
   private readonly waiting = new Map<string, (outcome: Outcome | { delay: string }) => void>();
 
-  constructor(private readonly log: (message: string, error: unknown) => void) {}
+  constructor(
+    private readonly deps: {
+      waits(): Promise<Waits>;
+      log(message: string, error: unknown): void;
+    },
+  ) {}
 
   /** Null when no reviewer could give an answer. Throws once `signal` aborts. */
   async review<Result>(
@@ -50,12 +65,12 @@ export class Reviewers {
     request: ReviewRequest<Result>,
   ): Promise<Review<Result> | { failure: string }> {
     let failure = "";
-    for (const model of request.models) {
+    for (const [index, model] of request.models.entries()) {
       request.signal.throwIfAborted();
-      const outcome = await this.ask(paseo, request, model);
+      const outcome = await this.ask(paseo, request, model, index === request.models.length - 1);
       if ("result" in outcome) return outcome;
       ({ failure } = outcome);
-      this.log(`a reviewer on ${model ?? "the chat's model"} gave no answer`, failure);
+      this.deps.log(`a reviewer on ${model ?? "the chat's model"} gave no answer`, failure);
     }
     return { failure };
   }
@@ -83,6 +98,7 @@ export class Reviewers {
     paseo: Paseo,
     request: ReviewRequest<Result>,
     choice: string | null,
+    isLast: boolean,
   ): Promise<Review<Result> | { failure: string }> {
     const chat = paseo.agents.ref(request.agentId);
     const found = await chat.refresh();
@@ -93,7 +109,7 @@ export class Reviewers {
     if (!target) return { failure: "The chat's model is not known." };
     const id = randomUUID();
     const isOwnProvider = target.slice(0, target.indexOf("/")) === provider;
-    let answered = this.nextOutcome(id, request);
+    let answered = this.nextOutcome(paseo, id, request, isLast);
     request.onStart(id);
     try {
       const options = {
@@ -118,7 +134,7 @@ export class Reviewers {
         const result = request.read(outcome.reply);
         if (result !== null) return { result, model: await nameOf(paseo, target) };
         if (attempt === TRIES) return { failure: "Its replies could not be read." };
-        answered = this.nextOutcome(id, request);
+        answered = this.nextOutcome(paseo, id, request, isLast);
         await reviewer.send(request.again, { messageId: pluginMessageId("review") });
       }
     } catch (error) {
@@ -134,35 +150,73 @@ export class Reviewers {
     await paseo.agents
       .ref(reviewerId)
       .archive()
-      .catch((error: unknown) => this.log("could not put a reviewer away", error));
+      .catch((error: unknown) => this.deps.log("could not put a reviewer away", error));
   }
 
   private nextOutcome(
+    paseo: Paseo,
     id: string,
     { signal, onDelay }: Pick<ReviewRequest<unknown>, "signal" | "onDelay">,
+    isLast: boolean,
   ): Promise<Outcome> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const outcome = new Promise<Outcome>((resolve, reject) => {
-      let delayed = false;
+      let isDelayed = false;
       signal.addEventListener("abort", () => reject(signal.reason), { once: true });
       this.waiting.set(id, (event) => {
-        if ("delay" in event) {
-          delayed = true;
-          return onDelay(event.delay);
+        clearTimeout(timer);
+        timer = undefined;
+        if (!("delay" in event)) {
+          if (isDelayed) onDelay(null);
+          return resolve(event);
         }
-        if (delayed) onDelay(null);
-        resolve(event);
+        isDelayed = true;
+        onDelay(event.delay);
+        const answer = this.waiting.get(id);
+        const look = async () => {
+          const mine = timer;
+          const wait = await this.waitOf(paseo, id, isLast);
+          // Its turn ended meanwhile, and said more.
+          if (timer !== mine || signal.aborted) return;
+          if (wait === "none") answer?.({ failure: event.delay });
+          else if (wait !== "resumed") timer = setTimeout(onTime, wait);
+        };
+        const onTime = () =>
+          void look().catch((error: unknown) => answer?.({ failure: String(error) }));
+        timer = setTimeout(onTime, DECIDED_MS);
       });
     });
     // Its creation may fail first, and then nobody awaits it.
-    outcome.catch(() => undefined);
+    outcome.catch(() => undefined).finally(() => clearTimeout(timer));
     return outcome;
+  }
+
+  /** When to look again at a turn the accounts resume; `none` when no answer comes in time. */
+  private async waitOf(
+    paseo: Paseo,
+    id: string,
+    isLast: boolean,
+  ): Promise<number | "none" | "resumed"> {
+    const wait = (await this.deps.waits())[id];
+    if (!wait) {
+      const found = await paseo.agents.ref(id).refresh();
+      return found?.agent.status === "running" ? "resumed" : "none";
+    }
+    if (wait.until === Number.MAX_SAFE_INTEGER) return "resumed";
+    const left = Math.max(0, wait.until - Date.now());
+    if (!isLast && left > PATIENCE_MS) return "none";
+    return Math.min(left + LATE_MS, LONGEST_MS);
   }
 }
 
-/** The accounts ask such a turn again by themselves: the reviewer's answer only comes later. */
+/**
+ * Whether the accounts may ask such a turn again by themselves. They read the usage to settle a
+ * `rate_limit`: `waitOf` learns what they decided.
+ */
 function isResumed(provider: string, error: { message: string; code?: string }): boolean {
   const kind = accountKind(provider);
   if (!kind) return false;
+  if (error.code === "usageLimitExceeded" || error.code === "rate_limit") return true;
   return isLimitMessage(kind, error.message) || passingCause(error) !== null;
 }
 

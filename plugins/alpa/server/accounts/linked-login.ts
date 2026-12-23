@@ -1,5 +1,7 @@
-import { link, rename, stat, unlink } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { link, rm, stat, unlink } from "node:fs/promises";
 import path from "node:path";
+import { replaceFile } from "../write-file.js";
 
 /**
  * One login file under two names, for a CLI that keeps it in the folder of its sessions: neither
@@ -17,6 +19,21 @@ export async function joinLogins(mine: string, theirs: string): Promise<boolean>
   return true;
 }
 
+/**
+ * Signed out in the other app: its name is gone while its folder is there, and ours is the last.
+ * Ours goes too, so that one login is never signed in here alone.
+ */
+export async function followSignOut(mine: string, theirs: string): Promise<boolean> {
+  const [own, other, folder] = await Promise.all([
+    look(mine),
+    look(theirs),
+    look(path.dirname(theirs)),
+  ]);
+  if (!own || other || !folder || own.nlink > 1n) return false;
+  await unlink(mine);
+  return true;
+}
+
 /** After a sign-in here: the other app has it too, unless its folder is gone. */
 export async function shareLogin(mine: string, theirs: string): Promise<void> {
   if ((await look(mine)) && (await look(path.dirname(theirs)))) await replace(theirs, mine);
@@ -29,12 +46,14 @@ export async function onSameDisk(one: string, two: string): Promise<boolean> {
 }
 
 async function replace(file: string, by: string): Promise<void> {
-  const temporary = `${file}.${process.pid}.link`;
-  await unlink(temporary).catch(() => undefined);
-  await link(by, temporary);
-  // Renaming over the same file under another name does nothing, and leaves the temporary one.
-  await rename(temporary, file);
-  await unlink(temporary).catch(() => undefined);
+  const draft = `${file}.${randomUUID()}.link`;
+  await link(by, draft);
+  try {
+    await replaceFile(draft, file);
+  } finally {
+    // Also once it worked: over the same file under another name, a rename leaves the draft.
+    await rm(draft, { force: true }).catch(() => undefined);
+  }
 }
 
 function look(file: string) {

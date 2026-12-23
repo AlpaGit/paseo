@@ -34,6 +34,8 @@ const goalSchema = z.object({
   reviewerId: z.string().nullable(),
   /** The next message, until Paseo's queue has it. */
   message: messageSchema.nullable(),
+  /** `taken` from a1pa: still until a turn starts. `left`: given back to a1pa. */
+  moving: z.enum(["taken", "left"]).nullable().default(null),
 });
 export type Goal = z.infer<typeof goalSchema>;
 
@@ -64,6 +66,7 @@ export class GoalStore {
   private readonly directory: string;
   private writing: Promise<void> = Promise.resolve();
   private pending: Promise<void> | null = null;
+  private isClosed = false;
 
   constructor(home: string) {
     this.directory = path.join(home, "alpa");
@@ -84,6 +87,7 @@ export class GoalStore {
 
   /** Writes what is in memory. Writes run one at a time, and those that pile up become one. */
   save(): Promise<void> {
+    if (this.isClosed) return this.writing;
     this.pending ??= this.writing.then(() => {
       this.pending = null;
       const { goals, reviews } = this;
@@ -91,6 +95,11 @@ export class GoalStore {
     });
     this.writing = this.pending.catch(() => undefined);
     return this.pending;
+  }
+
+  /** What ends after this is no longer its to write: the next instance has the file. */
+  close(): void {
+    this.isClosed = true;
   }
 
   private file(): string {

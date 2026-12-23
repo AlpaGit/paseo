@@ -2,8 +2,8 @@ import { mkdir, stat } from "node:fs/promises";
 import path from "node:path";
 import type { AccountKind } from "../../shared/accounts/contracts.js";
 import { CODEX_SETUP } from "./codex-home.js";
-import { GEMINI_SETUP, geminiHome, GOOGLE_TOKEN } from "./gemini-home.js";
-import { joinLogins, shareLogin } from "./linked-login.js";
+import { GEMINI_GROWTH, GEMINI_SETUP, geminiHome, GOOGLE_TOKEN } from "./gemini-home.js";
+import { followSignOut, joinLogins, shareLogin } from "./linked-login.js";
 import { prepareHome, removeHome, type SharedSetup } from "./shared-home.js";
 import { isDefaultAccount, type Account, type AccountStore } from "./store.js";
 
@@ -33,6 +33,9 @@ export async function prepareAccount(
   if (account.kind === "codex") await prepareHome(CODEX_SETUP, await codexHome(), folder);
   if (account.kind === "google") {
     await prepareHome(GEMINI_SETUP, geminiHome(env), folder);
+    // On another disk than Paseo's home for the login's sake: only that and small files stay there.
+    const own = store.ownFolder(account.id);
+    if (folder !== own) await prepareHome(GEMINI_GROWTH, own, folder);
     await joinGoogleLogin(store, account);
   }
 }
@@ -45,8 +48,9 @@ export async function joinGoogleLogin(store: AccountStore, account: Account): Pr
   if (account.kind !== "google" || !account.adopted) return;
   const mine = path.join(store.folder(account.id), GOOGLE_TOKEN);
   await mkdir(path.dirname(mine), { recursive: true, mode: 0o700 });
+  const theirs = path.join(account.adopted.folder, GOOGLE_TOKEN);
   try {
-    await joinLogins(mine, path.join(account.adopted.folder, GOOGLE_TOKEN));
+    if (!(await followSignOut(mine, theirs))) await joinLogins(mine, theirs);
   } catch (error) {
     // Held by the other app for a moment: ours still works, and the next launch joins them.
     console.warn(`[accounts] could not join the login of ${account.id} with a1pa's`, error);
@@ -72,5 +76,7 @@ export async function afterSignIn(store: AccountStore, account: Account): Promis
 export async function eraseAccount(store: AccountStore, account: Account): Promise<void> {
   const folder = store.folder(account.id);
   await store.remove(account.id);
+  const own = store.ownFolder(account.id);
   if (folder !== account.adopted?.folder) await removeHome(SETUPS[account.kind], folder);
+  if (folder !== own) await removeHome(SETUPS[account.kind], own);
 }

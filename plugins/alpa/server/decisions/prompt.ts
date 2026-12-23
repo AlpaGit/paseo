@@ -52,28 +52,40 @@ type AskInput = z.infer<typeof askInput>;
 export const NOTHING_ASKED =
   "Nothing asked: pass questions (each with its question, and its options), or next.";
 
-/** The questions of a call, the recommended choices first as the cards show them. */
+/** The questions of a call, as the cards show them. */
 export function readQuestions(input: AskInput): Question[] {
   return (input.questions ?? []).map((asked) => {
     const options = asked.options ?? [];
-    const multiple = asked.multiple === true && options.length > 1;
-    const only = multiple ? null : options.find((option) => option.recommended);
-    const choices = options.map((option) => ({
-      label: option.label,
-      detail: option.detail ?? "",
-      recommended: multiple ? option.recommended === true : option === only,
-    }));
-    return {
+    return arranged({
       text: oneLine(asked.question),
       context: asked.context ?? "",
-      choices: [
-        ...choices.filter((choice) => choice.recommended),
-        ...choices.filter((choice) => !choice.recommended),
-      ],
-      multiple,
+      choices: options.map((option) => ({
+        label: option.label,
+        detail: option.detail ?? "",
+        recommended: option.recommended === true,
+      })),
+      multiple: asked.multiple === true,
       blocks: asked.blocks === true,
-    };
+    });
   });
+}
+
+/** Recommended choices first, and one at most where only one can be picked. */
+export function arranged(question: Question): Question {
+  const multiple = question.multiple && question.choices.length > 1;
+  const only = question.choices.find((choice) => choice.recommended);
+  const choices = question.choices.map((choice) => ({
+    ...choice,
+    recommended: multiple ? choice.recommended : choice === only,
+  }));
+  return {
+    ...question,
+    multiple,
+    choices: [
+      ...choices.filter((choice) => choice.recommended),
+      ...choices.filter((choice) => !choice.recommended),
+    ],
+  };
 }
 
 /** The tool's result: what each question got, or what the agent does meanwhile. */

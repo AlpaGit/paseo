@@ -17,8 +17,10 @@ import { answerFits, answerWords, recommendedAnswer } from "../../shared/decisio
 import { isWrittenByUser, pluginMessageId } from "../message-origin.js";
 import { questionClosed } from "./blocking.js";
 import { enqueue, steer } from "./delivery.js";
+import type { QuestionsToTake } from "./for-switch.js";
 import {
   answersMessage,
+  arranged,
   askResult,
   nextMessage,
   NOTHING_ASKED,
@@ -118,6 +120,30 @@ export class DecisionsRuntime {
     await this.changed();
     if (open.length > 0) this.notify(notifications, agent, set);
     return askResult(questions, taken, next !== null);
+  }
+
+  /** See `DecisionsForSwitch`. */
+  async take(
+    agentId: string,
+    workspaceId: string | null,
+    { id, askedAt, questions }: QuestionsToTake,
+  ): Promise<void> {
+    await this.ready;
+    const { data } = this.deps.store;
+    if (!data.taken.includes(id)) {
+      data.taken.push(id);
+      const chat = this.chat(agentId);
+      chat.workspaceId = workspaceId;
+      const asked = questions.map((question) => ({
+        question: arranged(question),
+        answer: null,
+        dismissed: false,
+      }));
+      if (asked.length > 0)
+        chat.sets.push({ id, askedAt, takenAt: this.deps.now(), questions: asked, next: null });
+    }
+    // Written again when known: the write before may be what failed.
+    await this.changed();
   }
 
   async answer(
@@ -264,7 +290,7 @@ export class DecisionsRuntime {
       0,
     );
     const chat = this.deps.store.data.chats[agentId];
-    const replaced = chat?.sets.filter((set) => set.askedAt < wroteAt) ?? [];
+    const replaced = chat?.sets.filter((set) => (set.takenAt ?? set.askedAt) < wroteAt) ?? [];
     if (!chat || replaced.length === 0) return;
     // A question already answered in part keeps its answers until the last one.
     for (const set of replaced) set.next = null;

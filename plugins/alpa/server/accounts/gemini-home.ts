@@ -18,6 +18,29 @@ export const GEMINI_SETUP: SharedSetup = {
   logins: [GOOGLE_TOKEN],
 };
 
+/**
+ * What agy lets grow beside the login, and never sorts out: 20 KB of log for each start alone
+ * (agy 1.6.2). A folder that has to be on the login's disk keeps none of it, see `prepareAccount`.
+ */
+export const GEMINI_GROWTH: SharedSetup = {
+  stores: [
+    "log",
+    "crashes",
+    "cache",
+    "implicit",
+    "scratch",
+    "worktrees",
+    "sidecar_data",
+    "browser_recordings",
+    "html_artifacts",
+    "computer_knowledge",
+    "mcp",
+  ].map((name) => `${APP}/${name}`),
+  files: [],
+  folders: [],
+  logins: [],
+};
+
 export function geminiHome(env: NodeJS.ProcessEnv): string {
   return path.join(userHome(env), ".gemini");
 }

@@ -1,5 +1,6 @@
-import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { readdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
+import { writeWhole } from "../write-file.js";
 import { parseSkill, unwrap, type SkillFile } from "./header.js";
 import { shippedSkills } from "./texts/index.js";
 
@@ -76,20 +77,14 @@ export class SkillLibrary {
     const current = skills.find((skill) => skill.name === name);
     // Ours keeps its name: under another one, this file would no longer replace it.
     if (current && current.origin !== "own" && target !== name) return "name";
-    await this.write(current?.file ?? path.join(this.folder, `${target}.md`), source);
+    const file = current?.file ?? path.join(this.folder, `${target}.md`);
+    await writeWhole(file, source, { isPrivate: false });
     return null;
   }
 
   async remove(name: string): Promise<void> {
     const skill = await this.find(name);
     if (skill?.file) await rm(skill.file, { force: true });
-  }
-
-  private async write(file: string, source: string): Promise<void> {
-    await mkdir(path.dirname(file), { recursive: true });
-    const draft = `${file}.${process.pid}.tmp`;
-    await writeFile(draft, source, "utf8");
-    await rename(draft, file);
   }
 
   private async own(): Promise<Skill[]> {

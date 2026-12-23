@@ -1,6 +1,7 @@
 import type { ChangeRequestWatches } from "../change-request-watches/index.js";
 import { changeRequestStatusSchema } from "../../../services/change-request-source.js";
 import { registerPluginTools } from "./plugin-tools.js";
+import { readToolAgentId } from "../../plugins/builtin/alpa-open.js";
 import type { AgentSubscriptions } from "../agent-subscriptions/index.js";
 import type { AgentMessageDelivery } from "../agent-messages/index.js";
 import type { AgentMessageReceipt } from "../agent-messages/delivery.js";
@@ -802,7 +803,7 @@ function createToolCatalog(
     });
   }
   async function resolveToolAgentId(requestedId: string): Promise<string> {
-    const trimmed = requestedId.trim();
+    const trimmed = readToolAgentId(requestedId.trim());
     if (!trimmed) {
       throw new PaseoToolInputError("Agent ID cannot be empty");
     }

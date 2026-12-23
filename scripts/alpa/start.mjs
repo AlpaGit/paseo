@@ -23,6 +23,12 @@ const daemonEnv = {
   PASEO_LISTEN: listen,
   PASEO_WEB_UI_ENABLED: "true",
   PASEO_LOCAL_MODELS_DIR: path.join(home, "models"),
+  // What shows this app when a1pa, which gave it its work, is started by habit.
+  ALPA_SHOW: JSON.stringify([
+    process.execPath,
+    fileURLToPath(import.meta.url),
+    ...(has("--web") ? ["--web"] : []),
+  ]),
 };
 
 /** Whether the app would connect: the page is served a moment before connections are taken. */

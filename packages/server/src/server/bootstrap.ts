@@ -1749,6 +1749,7 @@ async function assemblePaseoDaemon({
     workspaceRegistry,
     workspaceProvisioning,
     scheduleService,
+    agentSubscriptions,
     getClient: (provider) =>
       providerSnapshotManager.getAgentManagerProviderState().clients[provider],
     logger,

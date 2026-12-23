@@ -1,4 +1,5 @@
 import path from "node:path";
+import { ownAgentId } from "../switch/a1pa-ids.js";
 import { openDatabase, type Database, type Statement } from "./sqlite.js";
 import type { StoredRow } from "./render.js";
 
@@ -117,10 +118,13 @@ export class HistoryStore {
     ).all<Conversation>(agentId);
   }
 
-  /** `address` is an agent ID, the unique start of one, or `<agent ID>/<subagent ID>`. */
+  /**
+   * `address` is an agent ID, the unique start of one, or `<agent ID>/<subagent ID>`. The agent ID
+   * can be the one its chat had in a1pa.
+   */
   find(address: string): Conversation {
     const slash = address.indexOf("/");
-    const agent = slash === -1 ? address : address.slice(0, slash);
+    const agent = ownAgentId(slash === -1 ? address : address.slice(0, slash));
     const roots = this.prepare(
       `${CONVERSATION} WHERE subagent_id IS NULL AND agent_id >= ? AND agent_id < ? ` +
         "ORDER BY agent_id LIMIT 2",

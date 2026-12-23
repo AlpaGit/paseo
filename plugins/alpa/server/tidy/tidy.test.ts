@@ -46,6 +46,7 @@ let now: number;
 let meanwhile: ((agentId: string) => Promise<void>) | null;
 let tidy: TidyRuntime;
 let images: ImageStore;
+let isHeld: boolean;
 const cli = (name: string, ...parts: string[]) => path.join(home, name, ...parts);
 
 beforeEach(async () => {
@@ -73,6 +74,7 @@ beforeEach(async () => {
   exposeImportHost(services as unknown as Parameters<typeof exposeImportHost>[0]);
   exposeTidyHost(services as unknown as Parameters<typeof exposeTidyHost>[0]);
   images = new ImageStore(home);
+  isHeld = false;
   tidy = newRuntime();
 });
 afterEach(async () => {
@@ -98,6 +100,7 @@ function newRuntime(): TidyRuntime {
     cliHomes: { claude: cli("claude"), codex: cli("codex"), antigravity: cli("agy") },
     readDeleteAfter: async () => days,
     forgetImages: (agentId) => images.forget(agentId),
+    isHeld: async () => isHeld,
     now: () => now,
   });
 }
@@ -346,4 +349,15 @@ test("the images only a deleted conversation showed go with it, and count", asyn
   expect([existsSync(own!), existsSync(shared!)]).toEqual([false, true]);
   const { last } = await tidy.look();
   expect(last?.bytes).toBe(50_008 + (before - pages()) * 4096);
+});
+
+test("nothing goes while the user has yet to see how the move from a1pa ended", async () => {
+  await agent(PARENT);
+  await agent(CHILD, { archivedAt: at(START) });
+  isHeld = true;
+  await passAt(START + 60 * DAY);
+  expect(await stateOf(CHILD)).toBe("away");
+  isHeld = false;
+  await passAt(START + 60 * DAY);
+  expect(await stateOf(CHILD)).toBe("gone");
 });

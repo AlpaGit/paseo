@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
@@ -14,6 +14,7 @@ import {
   type SwitchingSettings,
 } from "../../shared/accounts/contracts.js";
 import { fallbackAccount, scopeBinds } from "../../shared/accounts/names.js";
+import { writeWhole } from "../write-file.js";
 
 const accountSchema = z.object({
   id: z.string(),
@@ -330,7 +331,9 @@ export class AccountStore {
       if (wait) data.waits[agentId] = wait;
       else delete data.waits[agentId];
     });
+    this.onWaitChange?.(agentId);
   }
+  onWaitChange: ((agentId: string) => void) | null = null;
 
   /** The account of new chats of a kind: the CLI's own login until the user, or a1pa, says other. */
   async preferred(kind: AccountKind): Promise<string> {
@@ -396,19 +399,12 @@ export class AccountStore {
     apply(data);
     this.pending ??= this.writing.then(() => {
       this.pending = null;
-      return this.write(JSON.stringify(data, null, 2));
+      return writeWhole(this.file(), JSON.stringify(data, null, 2));
     });
     this.writing = this.pending.catch(() => undefined);
     await this.pending;
   }
   private pending: Promise<void> | null = null;
-
-  private async write(text: string): Promise<void> {
-    await mkdir(this.directory, { recursive: true, mode: 0o700 });
-    const temporary = `${this.file()}.${process.pid}.tmp`;
-    await writeFile(temporary, text, { mode: 0o600 });
-    await rename(temporary, this.file());
-  }
 }
 
 let shared: AccountStore | null = null;

@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { readdir, readFile, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { resolveHome } from "../accounts/store.js";
+import { writeWhole } from "../write-file.js";
 import { imageFormat } from "./format.js";
 
 const fileSchema = z.object({
@@ -147,13 +148,6 @@ async function remove(file: string): Promise<number> {
   const size = await sizeOf(file);
   await rm(file, { force: true });
   return size;
-}
-
-async function writeWhole(file: string, content: Uint8Array | string): Promise<void> {
-  await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-  const draft = `${file}.${process.pid}.tmp`;
-  await writeFile(draft, content, { mode: 0o600 });
-  await rename(draft, file);
 }
 
 let shared: ImageStore | null = null;

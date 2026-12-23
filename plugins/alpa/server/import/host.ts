@@ -50,6 +50,7 @@ export interface ImportHost {
     createdAt: string;
     updatedAt: string;
     archivedAt: string | null;
+    pinnedAt: string | null;
   }): Promise<{ cwd: string; createdProjectId: string | null }>;
   /** False, with nothing removed, where another agent works or a file was added. */
   removeWorkspace(workspaceId: string): Promise<boolean>;
@@ -105,8 +106,15 @@ export interface ImportHost {
   finishSchedule(mark: string, own: { name: string; cadence: Cadence }): Promise<void>;
   findSchedule(mark: string): Promise<string | null>;
   scheduleStatus(id: string): Promise<ScheduleStatus | null>;
-  resumeSchedule(id: string): Promise<void>;
+  /** At its own next time, or at `at` (ms): one already past runs once, at once. */
+  resumeSchedule(id: string, at?: number): Promise<void>;
+  pauseSchedule(id: string): Promise<void>;
   removeSchedule(id: string): Promise<void>;
+  /** The parent hears how the work its child is about to take up ends. */
+  followChild(parentAgentId: string, childAgentId: string): Promise<void>;
+  stopTurn(agentId: string): Promise<void>;
+  /** From here on, Paseo's own tools read an agent's id through `read`. */
+  setAgentIdReader(read: (id: string) => string): () => void;
   /** Runs before a stored agent opens a session it will write to, inside `exclusive`. */
   beforeOpen(run: (agentId: string) => Promise<void>): () => void;
 }

@@ -1,8 +1,8 @@
 // `agy acp` with an image tool and no network, as agy 1.6.2 talks. The words of a description
 // choose the answer: "limite", "refus" and "panne" fail, "lent" takes a minute, anything else is a
-// drawing. In a chat, "propre outil" makes an image with agy's own tool.
+// drawing. "jeton" also has the login written anew, under its name. In a chat, "propre outil" makes an image with agy's own tool.
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { picture } from "../picture.mjs";
@@ -44,6 +44,11 @@ function draw(sessionId, request, done) {
     return done(failure);
   }
   const [width, height] = PIXELS[/AspectRatio: (\d:\d)/.exec(request)?.[1] ?? "1:1"];
+  if (request.includes("jeton")) {
+    const token = path.join(app, "antigravity-oauth-token");
+    writeFileSync(`${token}.new`, "renewed");
+    renameSync(`${token}.new`, token);
+  }
   const folder = path.join(app, "brain", sessionId);
   mkdirSync(folder, { recursive: true });
   writeFileSync(path.join(folder, `dessin_${Date.now()}.png`), picture(width, height, request));

@@ -46,10 +46,10 @@ const eventSchema = z.discriminatedUnion("t", [
   /** An import taken back: what went. The rest was gone on with here, and stays. */
   z.object({
     t: z.literal("forget"),
-    chats: z.array(z.string()),
-    workspaces: z.array(z.string()),
-    projects: z.array(z.string()),
-    schedules: z.array(z.string()),
+    chats: z.array(z.string()).readonly(),
+    workspaces: z.array(z.string()).readonly(),
+    projects: z.array(z.string()).readonly(),
+    schedules: z.array(z.string()).readonly(),
     files: z.array(z.string()).default([]),
     rooms: z.array(z.string()).default([]),
   }),
@@ -262,6 +262,5 @@ export class Ledger {
     }
     for (const folder of event.files ?? []) this.files.delete(folder);
     for (const id of event.rooms ?? []) this.rooms.delete(id);
-    this.unfinished = null;
   }
 }

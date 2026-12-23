@@ -40,6 +40,7 @@ export class Waits {
   private readonly busy = new Map<string, Promise<void>>();
   private paseo: Paseo | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private isDisposed = false;
 
   constructor(private readonly deps: WaitsDeps) {}
 
@@ -48,8 +49,11 @@ export class Waits {
     void this.schedule();
   }
 
-  dispose(): void {
+  /** Resolves once what was being acted on is done: nothing starts after. */
+  async dispose(): Promise<void> {
+    this.isDisposed = true;
     if (this.timer) clearTimeout(this.timer);
+    await Promise.allSettled(this.busy.values());
   }
 
   /** The wait, or what is left of it for its counts once its message is sent (`pending` false). */
@@ -178,7 +182,7 @@ export class Waits {
     const due = Object.entries(await this.deps.store.waits())
       .filter(([agentId, wait]) => isPending(wait) && !this.busy.has(agentId))
       .map(([, wait]) => wait.until);
-    if (due.length === 0 || !this.paseo) return;
+    if (due.length === 0 || !this.paseo || this.isDisposed) return;
     const delay = Math.min(Math.max(Math.min(...due) - this.deps.now(), 0), CLOCK_CHECK_MS);
     if (this.timer) return;
     this.timer = setTimeout(() => void this.wakeDue(), delay);

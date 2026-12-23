@@ -5,6 +5,7 @@ import { resolveHome } from "../accounts/store.js";
 import { forgetImages } from "../images/for-tidy.js";
 import { whenImportEnds } from "../import/for-tidy.js";
 import { cliHomes } from "../import/sessions.js";
+import { isSwitchUnseen } from "../switch/for-tidy.js";
 import { whenDaemonStarts } from "../start.js";
 import { tidyHost } from "./host.js";
 import { TidyRuntime } from "./runtime.js";
@@ -25,6 +26,7 @@ export function contributeTidy(server: PluginServerContext): PluginCleanup {
       return state.status === "ready" ? state.values.deleteAfterDays : 0;
     },
     forgetImages,
+    isHeld: isSwitchUnseen,
     now: Date.now,
   });
 
