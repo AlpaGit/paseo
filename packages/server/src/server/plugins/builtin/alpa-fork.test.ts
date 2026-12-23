@@ -7,7 +7,7 @@ import type {
   AgentPersistenceHandle,
   AgentTimelineItem,
 } from "../../agent/agent-sdk-types.js";
-import { AgentStorage } from "../../agent/agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../../test-utils/agent-storage.js";
 import type { AgentSubscriptions } from "../../agent/agent-subscriptions/index.js";
 import type { BoundCreateAgentCommand } from "../../agent/create-agent/create.js";
 import {

@@ -4,12 +4,14 @@
 //   --web      the app in the browser instead, with the daemon in this terminal: Ctrl+C stops it
 //   --no-open  with --web, leaves the browser alone
 //   --stop     closes the window and stops the daemon, so its agents too
+//   --here     this folder's build, instead of the version `update.mjs` last put in use
 // `ALPA_HOME` and `ALPA_PORT` change where.
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { currentVersion, runningVersion, setRunningVersion, versionsFolder } from "./versions.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const server = path.join(root, "packages/server");
@@ -103,6 +105,7 @@ function electron(...options) {
 
 async function startDaemon() {
   prepareHome();
+  setRunningVersion(home, root);
   const module = path.join(server, "dist/server/server/daemon-instance.js");
   const { startDaemonInstance } = await import(pathToFileURL(module).href);
   await startDaemonInstance({
@@ -117,6 +120,7 @@ async function startDaemon() {
 
 function runDaemonHere() {
   prepareHome();
+  setRunningVersion(home, root);
   const daemon = spawn(process.execPath, ["dist/scripts/supervisor-entrypoint.js"], {
     cwd: server,
     stdio: "inherit",
@@ -136,6 +140,31 @@ async function closeWindow() {
   spawnSync(command, args, { ...options, stdio: "ignore" });
   for (let tries = 0; tries < 100 && existsSync(lock); tries++)
     await new Promise((resolve) => setTimeout(resolve, 100));
+}
+
+/**
+ * The version to start: the one at work as long as its daemon runs, so that its window goes with it,
+ * else the one last put in use.
+ */
+async function versionToStart() {
+  const next = currentVersion(versionsFolder(root)) ?? root;
+  if (!(await answers())) return next;
+  const running = runningVersion(home) ?? root;
+  if (running !== next && !has("--stop"))
+    console.log('A newer version is ready. It starts after "Paseo (fork).cmd" --stop.');
+  return running;
+}
+
+if (!has("--here")) {
+  const version = await versionToStart();
+  if (path.resolve(version) !== root) {
+    const launcher = path.join(version, "scripts/alpa/start.mjs");
+    const { status } = spawnSync(process.execPath, [launcher, ...process.argv.slice(2), "--here"], {
+      stdio: "inherit",
+      env: { ...process.env, ALPA_HOME: home },
+    });
+    process.exit(status ?? 1);
+  }
 }
 
 if (has("--stop")) {

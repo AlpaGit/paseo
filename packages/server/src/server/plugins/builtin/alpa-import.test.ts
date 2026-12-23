@@ -4,7 +4,8 @@ import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { ensureAgentLoaded } from "../../agent/agent-loading.js";
 import { AgentManager } from "../../agent/agent-manager.js";
 import type { AgentClient } from "../../agent/agent-sdk-types.js";
-import { AgentStorage, type StoredAgentRecord } from "../../agent/agent-storage.js";
+import type { StoredAgentRecord } from "../../agent/agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../../test-utils/agent-storage.js";
 import {
   FakeRewindSession,
   REWIND_TEST_CAPABILITIES,

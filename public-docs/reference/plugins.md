@@ -442,7 +442,8 @@ Use `openSettings` and `openScreen` for your own registered contributions, and t
 ### Server runtime
 
 Paseo provides `@getpaseo/plugin`, `@getpaseo/plugin/server`,
-`@getpaseo/plugin/server/provider`, `@getpaseo/plugin/server/acp`, `@getpaseo/plugin/server/usage`, and `zod` to server code. Backend
+`@getpaseo/plugin/server/provider`, `@getpaseo/plugin/server/acp`, `@getpaseo/plugin/server/usage`,
+`@getpaseo/plugin/server/authentication`, and `zod` to server code. Backend
 contributions run in a daemon subprocess with Node access to the host machine. Keep filesystem,
 process, credential, and other machine-local work under `server/`. A plugin without
 `index.server.ts` starts no subprocess.
@@ -639,6 +640,7 @@ type UsageScope =
       model?: string;
       env: Record<string, string>;
       launch?: ProviderLaunch;
+      instance?: { id: string; label: string; dir?: string };
     };
 
 interface UsageSourceRegistration {
@@ -691,6 +693,11 @@ the provider's resolved `launch` (command, args, and full resolved env). The dae
 provider's label, so a failed login names its provider. A login that global discovery found first
 keeps its `harness`.
 
+That scope also carries `instance`: the provider's `id`, `label` and, when it keeps its own data
+directory, `dir`. Each report lists the providers that run on its login, and Usage names the card
+after them, so your source does not add provider names to labels. Agent session scopes and older
+hosts omit `instance`.
+
 Inputs name credential stores; never put credentials in inputs or reports. Paseo validates each
 input against your schema before calling `fetch()`. The same key in any scope is the same report;
 fetches share a five-minute cache only when their ordered login inputs match. Each login fetch
@@ -721,7 +728,7 @@ Built-in session routes:
 | ---------------------- | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Claude                 | `claude`                                      | `CLAUDE_CONFIG_DIR`, or the default; on macOS, the directory's Keychain entry takes precedence                                                                 |
 | Claude                 | `pi`, `omp` with `anthropic/…` model          | That harness's Anthropic login store                                                                                                                           |
-| Codex                  | `codex`                                       | `CODEX_HOME/auth.json`, or the default                                                                                                                         |
+| Codex                  | `codex`                                       | `CODEX_HOME/auth.json`, or the default; without that file, the keyring login, through `codex app-server`                                                       |
 | Codex                  | `pi`, `opencode`, `omp` with `openai/…` model | That harness's OpenAI login store                                                                                                                              |
 | Cursor                 | `cursor`                                      | cursor-agent's `auth.json` for that session's `XDG_CONFIG_HOME`, `APPDATA`, or home directory; on macOS, the Keychain unless `AGENT_CLI_CREDENTIAL_STORE=file` |
 | Muse                   | `muse`                                        | That session's own Muse launch/config                                                                                                                          |
@@ -1032,6 +1039,306 @@ export default function contribute(server: PluginServerContext) {
 
 See the complete [tunnel-provider example](https://github.com/getpaseo/paseo/tree/main/plugin-examples/tunnel-provider).
 
+## Authentication sources {#authentication-sources}
+
+For a linked provider, open **Settings → Host → Providers** and select the provider. Its account
+section shows source status separately from provider availability. Choose a sign-in method when
+there is more than one, then follow the source's instructions, browser link, code, or input prompts.
+Links open on your device. Return to the same provider to follow progress; leaving its page does
+not cancel sign-in. **Cancel sign-in** reports the host's outcome, including a save that is too late
+to cancel. Disconnect clears the source's saved login; optional revoke also requests remote revocation.
+
+The app retains attempt and submitted-prompt IDs for recovery, never answers or challenge content.
+Reconnect observes the same attempt. After a host restart or expired result, check account status
+before retrying. An unconfirmed answer is not resent. A timed-out save can still be running:
+rejected retries preserve the recovery ID and explain that you must wait and retry explicitly.
+Source sign-in does not establish binary, platform, or configuration readiness. A provider available
+through its effective configuration does not require the linked source to be signed in.
+
+Use the [CLI authentication commands](/docs/reference/cli#paseo-auth) to exercise your source
+without an app UI.
+
+Register an authentication source in a server plugin when several backends need the same login.
+A panel backend, usage source, or agent provider consumes credentials with
+`server.authentication.acquire()`. Import contracts from `@getpaseo/plugin/server/authentication`
+or `@getpaseo/plugin/server`. Remote clients must check
+`server_info.features.pluginAuthentication` before using lifecycle operations.
+
+The source owns storage, vendor requests, validation, renewal locks, and remote revocation. Choose
+memory, files, a vendor SDK store, or another store appropriate to your plugin. Paseo owns sign-in
+attempts, presentation, ownership, cancellation, and transport. Source IDs are unique across the
+host and independent of provider and usage source IDs. Each source represents one current login.
+
+Start with the two runnable examples in the repository: `plugin-examples/authentication-source`
+creates memory-only synthetic credentials; `plugin-examples/authentication-consumer` acquires them
+in a separate server worker and returns a greeting through `authentication.summary`. Its provider
+registration demonstrates linkage and reports that it does not run agents. The example URL and
+code have no vendor sign-in behavior. Never enter a real credential into the synthetic example.
+
+Register your source from `index.server.ts` and keep its implementation under `server/`:
+
+```ts
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { createSource } from "./server/source";
+
+export default function contribute(server: PluginServerContext) {
+  const registration = server.registerAuthenticationSource(createSource());
+  // Call registration.changed() when your own storage watcher detects a login change.
+  return () => {};
+}
+```
+
+The complete source contract is:
+
+```ts
+interface CredentialType<T extends JsonValue> {
+  id: string;
+  schema: ZodType<T>;
+}
+
+type AuthProblem =
+  | { status: "sign_in_required"; reason: "missing" | "expired" | "rejected" }
+  | { status: "error"; message: string }
+  | { status: "unavailable"; message: string };
+
+type AuthStatus =
+  | {
+      status: "connected";
+      accountLabel?: string;
+      expiresAt?: string;
+      via?: "login" | "env_override";
+      envKey?: string;
+    }
+  | AuthProblem;
+
+type CredentialResult<T> = { status: "available"; value: T; expiresAt?: string } | AuthProblem;
+
+type AuthAction =
+  | { type: "open_url"; url: string; label: string }
+  | { type: "show_code"; code: string; instruction: string }
+  | { type: "copy_command"; command: string; label: string };
+
+interface AuthStep {
+  message: string;
+  actions: readonly AuthAction[];
+  expiresAt?: string;
+}
+
+interface AuthContext {
+  signal: AbortSignal;
+}
+interface AuthFlowContext extends AuthContext {
+  readonly isLocalClient: boolean;
+  publish(step: AuthStep): void;
+  requestInput(
+    step: AuthStep & {
+      input: { label: string; secret: boolean };
+    },
+  ): Promise<string>;
+  commit(save: () => Promise<void>): Promise<void>;
+}
+
+interface AuthenticationSource<T extends JsonValue = never> {
+  id: string;
+  label: string;
+  icon?: string;
+  credential?: CredentialType<T>;
+  credentialBindingKey?: string;
+  methods: readonly { id: string; label: string }[];
+  status(context: AuthContext): Promise<AuthStatus>;
+  authenticate(methodId: string, flow: AuthFlowContext): Promise<void>;
+  acquire?(context: AuthContext & { forceRefresh: boolean }): Promise<CredentialResult<T>>;
+  disconnect(context: AuthContext): Promise<void>;
+  revoke?(context: AuthContext): Promise<void>;
+}
+```
+
+`JsonValue` is JSON-compatible data; `ZodType` comes from `zod`. Methods have unique IDs and at
+least one entry. Omit both `credential` and `acquire` for a login-only source whose CLI or runtime
+manages its own credential store on disk; supply both together when consumers acquire structured
+credentials through `server.authentication.acquire()`. Set optional `credentialBindingKey` when
+multiple sources share the same underlying credential store so login, disconnect, revoke, and change
+notifications serialize and invalidate sibling sources and linked providers together. Set
+`via: "env_override"` with `envKey` when an environment variable overrides local login state so the
+UI and CLI report the active override without presenting local sign-in or disconnect controls.
+`icon`, when supplied, is a plugin-relative SVG path with the provider icon
+restrictions above. Metadata, status, and problem messages are public display data. Use safe
+messages, never a raw vendor response, token, login URL, or verification code in those fields.
+For deliberate sign-in guidance, throw `AuthenticationError` from
+`@getpaseo/plugin/server/authentication` (also exported by `/server`):
+
+```ts
+import { AuthenticationError } from "@getpaseo/plugin/server/authentication";
+// Inside authenticate(), after checking a vendor response:
+throw new AuthenticationError("Team policy forbids API keys. Contact your administrator.");
+```
+
+Its nonempty message (at most 1024 characters) becomes the initiating attempt's `error`, even when
+an older login stays connected. Write credential-free display text; never wrap a raw vendor
+exception in this type. Unclassified thrown errors produce host-owned failure messages.
+
+### Credential formats and acquisition
+
+A credential type ID names a documented format and its intended backend/authority, such as
+`example.user-api-key.v1`. Give consumers useful material only: an API key, signed value,
+access token, account ID, backend URL, or header record. Keep refresh tokens, vendor login
+sessions, OAuth verifiers, and storage locators inside the source. Both workers validate the
+credential with their local schema. Type ID and schema mismatches are programming errors.
+Schemas and save callbacks are never serialized across workers.
+
+`flow.isLocalClient` is `true` only when the client connected directly to the daemon's loopback
+interface without `--no-open` (`isLocalClient: false`); relay, mobile, routed, and non-loopback
+connections always see `false`. Keep in mind that SSH port-forwarding or local reverse proxies
+arrive over loopback on the daemon host, so treat `isLocalClient` as a UX hint rather than proof
+the user's browser runs on the daemon machine. Publish `open_url`, `show_code`, and `copy_command`
+actions as appropriate for the client locality and flow. Calls to `server.authentication.acquire()`
+against a login-only source return `{ status: "unavailable", message: ... }`.
+
+```ts
+import { z } from "zod";
+
+const credential = {
+  id: "synthetic.example-key.v1",
+  schema: z.object({ key: z.string(), displayName: z.string() }),
+};
+const result = await server.authentication.acquire({
+  sourceId: "synthetic-auth",
+  credential,
+  forceRefresh: false, // optional, defaults to false
+  signal: lifetime.signal, // optional caller cancellation
+});
+if (result.status === "available") {
+  // Use result.value.key for a backend request; return derived view data to the app.
+}
+const removeListener = server.authentication.onChanged("synthetic-auth", () => {
+  // Invalidate your own cached view data. Notification contains no credential.
+});
+```
+
+`acquire()` must return a usable credential. Renew it when required, or return
+`sign_in_required`. `expiresAt` is an ISO UTC timestamp for the useful credential, not a refresh
+token. An absent timestamp means unknown lifetime. `status()` must not report a known expired or
+rejected credential as connected. The host removes connected status at published expiry and
+rechecks status; it acquires on use and does not renew idle accounts indefinitely.
+
+After an actual vendor authentication rejection, call `acquire({ ...request, forceRefresh: true })`
+and retry that operation at most once. The source must revalidate or replace the rejected value,
+or require sign-in if it cannot renew. Do not force refresh after network errors or HTTP 5xx.
+Return a safe `error` and preserve the stored login when the network fails. Sources own
+single-flight renewal and storage locking, including coordination with other processes.
+
+Missing or unloaded sources return `unavailable`. Acquisition respects caller cancellation and
+source lifetime. Completed sign-in, disconnect, and revoke recheck status automatically. Call the
+registration's `changed()` for storage changes outside those operations. Notifications invalidate
+linked provider status/catalog and inform server consumers; they do not deliver tokens.
+
+### Present steps and save
+
+`publish()` replaces the current step. Publish an HTTP(S) URL for browser handoff, a `show_code`
+action with an instruction explaining whether to enter or compare it, or both. Source code owns
+polling, callback parsing, state/PKCE checks, and token exchange. Steps allow at most eight actions;
+message, label, URL, code, and instruction lengths are bounded by the protocol. Steps carry no
+HTML or executable actions.
+
+Use `requestInput()` for text or secret input. The host assigns a prompt ID and accepts one answer
+for that exact prompt. Sequential prompts receive distinct IDs. Replacing a step rejects its
+outstanding input waiter; stale and duplicate answers never satisfy another prompt. If automatic
+completion races a manual fallback, handle the fallback promise's rejection. Prompt values never
+appear in observations or routine host logs. A step's optional expiry is separate from credential
+expiry and cannot extend the attempt deadline.
+
+Stage and verify a pending credential without replacing the old login. Then call
+`flow.commit(async () => { /* atomically save the staged credential */ })`. The callback executes
+inside your source worker after host admission. Cancellation before admission rejects commit
+without invoking the callback. During finalization, cancellation returns `too_late`; finish the
+atomic save. A failed save produces a failed attempt, and the host rechecks source status.
+
+A public finalization timeout does not establish that a save stopped. While the source call remains
+in flight, new sign-in, disconnect, and revoke stay blocked, and cancel returns `too_late`. The
+attempt remains failed after a late completion; source status reports the actual stored login.
+Wait for the operation to settle or reload the source plugin to retire its worker before retrying.
+Source IDs cannot be re-registered while a retiring worker has an outstanding mutation. Forked
+workers use the normal shutdown/termination path; in-process built-in workers must settle their
+callbacks before shutdown completes. An abort signal never establishes that a write stopped.
+
+A process crash during save has an interrupted/unknown result until status is read again. There
+is no exactly-once guarantee across crashes. Cancellation during a vendor mint can still leave an
+unused remote credential; local cancellation does not promise remote revocation. Respect the
+flow's `signal` in polling and other source work.
+
+### Public lifecycle and ownership
+
+`PaseoApi.authentication` offers these safe lifecycle methods, gated by
+`server_info.features.pluginAuthentication`:
+
+| Method                                   | Result and authority                                                                          |
+| ---------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `listSources()`                          | `{ sources }`, requires `daemon.read`; metadata/status only                                   |
+| `observeSources({ signal? })`            | Owned source subscription, same authority                                                     |
+| `start(sourceId, methodId)`              | `{ attempt }`, requires `daemon.manage`                                                       |
+| `observeAttempt(attemptId, { signal? })` | Owned attempt subscription, requires `daemon.manage` and matching initiating principal/client |
+| `input(attemptId, promptId, value)`      | `{ attempt }`, same attempt authority                                                         |
+| `cancel(attemptId)`                      | `{ attempt, outcome }`, same attempt authority                                                |
+| `disconnect(sourceId)`                   | Requires `daemon.manage`; clears local login                                                  |
+| `revoke(sourceId)`                       | Requires `daemon.manage`; offered only for a source implementing `revoke`                     |
+
+Owned subscriptions expose `ready`, `subscribe({ snapshot, update, error? })`, and `release()`.
+They restore a fresh snapshot after reconnect. Source updates use
+`authentication.sources.update`; attempt updates use `authentication.attempt.update`.
+The corresponding wire operations use `authentication.<operation>.request/response`, with
+`list_sources` and `observe_attempt` for observations. There is no public acquisition RPC,
+client acquisition method, or MCP credential-export tool.
+
+An attempt snapshot contains `id`, `sourceId`, `methodId`, `state`, and `deadline`, plus its current
+`step`, optional `prompt`, or safe `error`. States are `starting`, `waiting`, `finishing`,
+`succeeded`, `failed`, `cancelled`, and `expired`. One active attempt exists per source. Repeated
+start by its owner returns the same attempt; another owner receives busy. Challenge observation
+and answers require the original principal and client ID, so knowing an attempt ID grants no
+access. Reconnecting with that identity preserves the attempt; releasing a view does not cancel it.
+
+Attempts last at most ten minutes before finalization; admitted saves get a thirty-second
+finalization window. An unresponsive save becomes failed with an instruction to check status,
+because the host cannot establish whether storage committed. Terminal results remain for five
+minutes; timed-out admitted writes retain their attempt until settlement, then for five minutes.
+The host retains at most 100 attempts. Worker unload interrupts pending attempts; daemon
+restart discards them and the source rediscovers saved login through status.
+
+Cancel outcomes are `cancelled`, `too_late`, and `terminal`. Repeated cancel of a terminal attempt
+returns its retained result. Disconnect/revoke cannot interrupt another owner's active attempt
+or an admitted save. Revoke runs remotely before local disconnect; failure retains local state.
+Expose safe failure messages from your source and keep local disconnect independently available.
+
+### Provider linkage and trust
+
+Add optional metadata to a provider registration:
+
+```ts
+server.registerProvider({
+  ...provider,
+  authentication: {
+    sourceId: "synthetic-auth",
+    credentialType: "synthetic.example-key.v1", // Optional for login-only sources.
+  },
+});
+```
+
+Linkage identifies the source for provider configuration and invalidates status/catalog when it changes.
+It grants no access: every server plugin already has acquisition. The provider must acquire through
+the same interface for status, catalog, and session requests that need credentials. Paseo does
+not inject credential values into provider environment variables. Binary/platform/configuration
+availability and external credential overrides remain provider-owned. Identify an effective
+override separately so source status does not falsely describe it.
+
+Credential acquisition returns a snapshot. Disconnect or revoke cannot erase copies already
+handed to consumers, and the host does not stop running agents or requests. Each consumer owns
+its request/session lifetime and re-acquires when needed.
+
+Plugins are trusted, unsandboxed code. Private worker IPC carries acquisition, with plugin
+identity assigned by the host. Host audit entries contain plugin ID, source ID, time, and outcome,
+never credentials, prompt answers, challenge URLs, or codes. A trusted plugin can deliberately
+expose credentials through its own files, logs, or RPCs; type IDs and private transport do not
+create a sandbox. Keep acquisition in backend code and return only derived data to client surfaces.
+
 ## Entry point and cleanup
 
 Each present entry default-exports one contribution function and returns cleanup. Client entries
@@ -1049,6 +1356,40 @@ export default function contribute(client: PluginClientContext) {
 ```
 
 Cleanup can be async. Release timers, watchers, sockets, and other resources created by the plugin. Reload, disable, and removal dispose the affected installation. Stopping a server plugin also closes its daemon session and stops its subprocess. Client installations follow [Hosts and lifecycle](#hosts-and-lifecycle), including retention during a temporary disconnect.
+
+### Server entry {#server-entry}
+
+**Unreleased API.** Set `requirements.paseo` to the release that introduces `server.dataDir`,
+`server.host`, and async server entries before publishing your plugin.
+
+The server entry can be `async`. Load saved state or open a database there, before you register
+handlers:
+
+```ts
+// index.server.ts
+import { appendFile } from "node:fs/promises";
+import path from "node:path";
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+
+export default async function contribute(server: PluginServerContext) {
+  const log = path.join(server.dataDir, "starts.log");
+  await appendFile(log, `${new Date().toISOString()} ${server.host.id}\n`);
+  return () => {};
+}
+```
+
+Paseo waits for the returned promise before the plugin is ready. A rejection, or a result that is
+not a cleanup function, fails the load. The entry has 30 seconds, and daemon startup waits for it,
+so do slow network work in the background.
+
+`server.dataDir` is your plugin's writable directory on this daemon,
+`<PASEO_HOME>/plugin-data/<pluginId>`. It exists before the server entry runs. Paseo never deletes
+it: it survives reload, disable, update, and removal, so a reinstall under the same plugin ID finds
+its data.
+
+`server.host` is `{ id, label }` for the daemon running the plugin. `id` is the same value client
+code reads as `host.id`. `label` is the host name that `paseo.hosts.list()` reports. Each app can
+rename its saved hosts, so a client's `host.label` may differ.
 
 ## Notifications {#notifications}
 
@@ -1178,25 +1519,31 @@ Paseo only sees the returned promise, so detached work gets no error reporting a
 
 ### Hook list {#hook-list}
 
-| Hook                       | Waits | Payload                                                | Handler may change                                                     |
-| -------------------------- | ----- | ------------------------------------------------------ | ---------------------------------------------------------------------- |
-| `workspace.create.before`  | yes   | `{ request }`                                          | Entire create request                                                  |
-| `workspace.create.after`   | no    | `{ workspace }`                                        |                                                                        |
-| `workspace.archive.before` | yes   | `{ workspace }`                                        | Nothing; return `{ warnings }` to block a non-forced archive           |
-| `workspace.archive.after`  | no    | `{ workspace }`                                        |                                                                        |
-| `worktree.create.before`   | yes   | `{ request }`                                          | Creation options and destination                                       |
-| `worktree.create.after`    | yes   | `{ worktree }`                                         | Files in the worktree; throw to abort creation                         |
-| `agent.create.before`      | yes   | `{ request: { config, env?, metadata, workspaceId } }` | Saved config except `cwd`; `env`; `metadata`                           |
-| `agent.create.after`       | no    | `{ agent }`                                            |                                                                        |
-| `agent.open.before`        | yes   | `{ request }`                                          | Launch-only `env`, `appendSystemPrompt`, `tools`, `mcpServers`, `wrap` |
-| `agent.close.after`        | no    | `{ agent }`                                            |                                                                        |
-| `agent.archive.after`      | no    | `{ agent, archivedAt }`                                |                                                                        |
-| `agent.turn.before`        | no    | `{ agent, turnId }`                                    |                                                                        |
-| `agent.turn.after`         | no    | `{ agent, turnId, outcome }`                           |                                                                        |
-| `agent.permission.before`  | no    | `{ agent, request }`                                   |                                                                        |
-| `agent.permission.after`   | no    | `{ agent, requestId, resolution }`                     |                                                                        |
-| `terminal.create.before`   | yes   | `{ request }`                                          | `env`, `wrap`; throw to refuse                                         |
-| `command.run.before`       | yes   | `{ request }`                                          | `env`, `wrap`; throw to refuse                                         |
+| Hook                             | Waits | Payload                                                                                                                                                                               | Handler may change                                                     |
+| -------------------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `workspace.create.before`        | yes   | `{ request }`                                                                                                                                                                         | Entire create request                                                  |
+| `workspace.create.after`         | no    | `{ workspace }`                                                                                                                                                                       |                                                                        |
+| `workspace.archive.before`       | yes   | `{ workspace }`                                                                                                                                                                       | Nothing; return `{ warnings }` to block a non-forced archive           |
+| `workspace.archive.after`        | no    | `{ workspace }`                                                                                                                                                                       |                                                                        |
+| `worktree.create.before`         | yes   | `{ request }`                                                                                                                                                                         | Creation options and destination                                       |
+| `worktree.create.after`          | yes   | `{ worktree }`                                                                                                                                                                        | Files in the worktree; throw to abort creation                         |
+| `agent.create.before`            | yes   | `{ request: { config, env?, metadata, workspaceId } }`                                                                                                                                | Saved config except `cwd`; `env`; `metadata`                           |
+| `agent.create.after`             | no    | `{ agent }`                                                                                                                                                                           |                                                                        |
+| `agent.open.before`              | yes   | `{ request }`                                                                                                                                                                         | Launch-only `env`, `appendSystemPrompt`, `tools`, `mcpServers`, `wrap` |
+| `agent.close.after`              | no    | `{ agent }`                                                                                                                                                                           |                                                                        |
+| `agent.archive.after`            | no    | `{ agent, archivedAt }`                                                                                                                                                               |                                                                        |
+| `agent.turn.before`              | no    | `{ agent, turnId }`                                                                                                                                                                   |                                                                        |
+| `agent.turn.after`               | no    | `{ agent, turnId, outcome }`                                                                                                                                                          |                                                                        |
+| `agent.permission.before`        | no    | `{ agent, request }`                                                                                                                                                                  |                                                                        |
+| `agent.permission.after`         | no    | `{ agent, requestId, resolution }`                                                                                                                                                    |                                                                        |
+| `terminal.create.before`         | yes   | `{ request }`                                                                                                                                                                         | `env`, `wrap`; throw to refuse                                         |
+| `command.run.before`             | yes   | `{ request }`                                                                                                                                                                         | `env`, `wrap`; throw to refuse                                         |
+| `access.admit.after`             | no    | `{ outcome: "admitted", authMethod, sessionId, credentialId, resumed }` or `{ outcome: "rejected", authMethod, reason }`                                                              |                                                                        |
+| `access.session.close.after`     | no    | `{ sessionId, reason }`                                                                                                                                                               |                                                                        |
+| `access.account.change.after`    | no    | `{ action: "created" \| "updated", accountId, labelChanged, permissionsChanged }`, `{ action: "revoked", accountId }`, or `{ action: "credential_revoked", credentialId, accountId }` |                                                                        |
+| `access.invitation.change.after` | no    | `{ action: "created" \| "redeemed" \| "revoked", invitationId, targetAccountId }`                                                                                                     |                                                                        |
+| `access.policy.change.after`     | no    | `{ previousMode, mode, previousRelayRequiresAuth, relayRequiresAuth, enrolledCredentialId }`                                                                                          |                                                                        |
+| `access.denied.after`            | no    | `{ operation, requirement, reason }`                                                                                                                                                  |                                                                        |
 
 ### Shared payloads
 
@@ -1435,25 +1782,32 @@ Scripts, services, and worktree terminals start the default shell and then type 
 
 ### command.run.before {#commandrunbefore}
 
-Paseo waits for this hook before each `paseo.json` worktree `setup` and `teardown` command. Receives `{ request }`; return a replacement request or `undefined`. Only `env` and `wrap` may change. Throwing refuses the command: setup stops and reports the plugin's error, and teardown stops and keeps the worktree directory, as a failing command does.
+Paseo waits for this hook before each `paseo.json` worktree `setup` and `teardown` command, and before each run of the `servicePorts.portScript` from `paseo.json` or the daemon config. Receives `{ request }`; return a replacement request or `undefined`. Only `env` and `wrap` may change. Throwing refuses the command: setup stops and reports the plugin's error, teardown stops and keeps the worktree directory, as a failing command does, and the service does not start.
 
 ```ts
-server.addHook("command.run.before", async ({ request }) => ({
-  ...request,
-  wrap: ["/usr/local/bin/sandbox-run", "--profile", request.purpose],
-}));
+const profiles: Record<string, string> = { setup: "setup", teardown: "teardown", port: "port" };
+
+server.addHook("command.run.before", async ({ request }) => {
+  // A purpose this plugin doesn't know still runs sandboxed.
+  const profile = profiles[request.purpose] ?? "restricted";
+  return { ...request, wrap: ["/usr/local/bin/sandbox-run", "--profile", profile] };
+});
 ```
 
-| Request field | Meaning                                                                                                                                         |
-| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `workspaceId` | Read-only; the workspace, or null when a worktree is archived by path and no workspace record remains                                           |
-| `cwd`         | Read-only; where the command runs                                                                                                               |
-| `purpose`     | Read-only; `setup` or `teardown`                                                                                                                |
-| `command`     | Read-only; the command as written in `paseo.json`. Paseo runs it with `bash -c` on macOS and Linux, and with PowerShell or `cmd.exe` on Windows |
-| `env`         | Variables Paseo adds to the daemon's environment: `PASEO_SOURCE_CHECKOUT_PATH`, `PASEO_WORKTREE_PATH`, `PASEO_BRANCH_NAME`, and the rest        |
-| `wrap`        | Optional [launch wrap](#launch-wraps). Paseo starts the shell behind it: `[...wrap, "bash", "-c", command]` on macOS and Linux                  |
+Later Paseo releases can add `purpose` values. Wrap or refuse one your plugin doesn't know: returning `undefined` leaves the command without your wrap.
 
-Setup starts after the workspace is registered and `workspace.create.after` is emitted, and runs alongside the first agent. When setup runs again, such as from **Run setup** on a worktree whose setup was blocked, each command runs the hook again. Teardown runs when the last workspace on a worktree is archived, before Paseo removes the directory.
+**`port` is unreleased.** Paseo 0.22.3 and earlier run the port script on the host without this hook. Before you publish a plugin that relies on wrapping it, set [`requirements.paseo`](#requirements) to the release that adds `port`.
+
+| Request field | Meaning                                                                                                                                                                                                             |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `workspaceId` | Read-only; the workspace, or null when a worktree is archived by path and no workspace record remains                                                                                                               |
+| `cwd`         | Read-only; where the command runs                                                                                                                                                                                   |
+| `purpose`     | Read-only; `setup`, `teardown`, or `port`. `port` is the `servicePorts.portScript` run                                                                                                                              |
+| `command`     | Read-only; the command as configured. Paseo runs setup and teardown with `bash -c` on macOS and Linux, and with PowerShell or `cmd.exe` on Windows, and `portScript` without a shell                                |
+| `env`         | Variables Paseo adds to the daemon's environment: `PASEO_SOURCE_CHECKOUT_PATH`, `PASEO_WORKTREE_PATH`, `PASEO_BRANCH_NAME`, and the rest, or the [port script's variables](/docs/worktrees#dynamic-port-allocation) |
+| `wrap`        | Optional [launch wrap](#launch-wraps). Paseo starts the shell behind it: `[...wrap, "bash", "-c", command]` on macOS and Linux. A port script starts as `[...wrap, command, ...args]`                               |
+
+Setup starts after the workspace is registered and `workspace.create.after` is emitted, and runs alongside the first agent. When setup runs again, such as from **Run setup** on a worktree whose setup was blocked, each command runs the hook again. Teardown runs when the last workspace on a worktree is archived, before Paseo removes the directory. When a service starts, the port script runs once for each service of the workspace that has no port yet, and again for a stopped service that starts again, before the service's terminal and its `terminal.create.before`.
 
 ### agent.create.before
 
@@ -2772,6 +3126,8 @@ Unknown providers render Paseo's standard provider fallback.
 | `agentId`                 | The conversation's agent ID.                                                    |
 | `openScreen(input)`       | Opens one of this plugin's screens: `{ screenId, params? }`. Unknown IDs throw. |
 
+Footer items do not receive the plugin client as a prop. To play audio, pass `client.playAudio` from the contribution closure to the component. You can also play audio from a command or action handler that has access to the client.
+
 The host gives each item a raw bounded canvas at the chat column width with no imposed horizontal padding or card chrome. Supply your own spacing and styling, or return `null` when there is nothing to show (returning `null` keeps empty-chat prompts intact).
 
 Plugin footer items render in registration order before Paseo's turn status row, pending permission cards, and composer bottom clearance, so Paseo's own approvals stay closest to the composer. Each item renders in its own error boundary; a throw in one item does not break other plugins or the transcript. Interactive agent tabs, sheets, and `<AgentChat />` embeds render footer items, while read-only subagent views omit them.
@@ -3147,6 +3503,8 @@ export default function contribute(server: PluginServerContext) {
 | `version`                      | Required positive integer describing the schema, independent of the write revision.                                                                                                             |
 | `schema`                       | Zod schema for JSON values. Supply defaults so parsing `{}` produces a complete document.                                                                                                       |
 | `migrate(values, fromVersion)` | Optional synchronous or asynchronous conversion from an older stored version. Its output must pass the current schema.                                                                          |
+
+Pass the device definition directly to `useSettings` in a client component. No registration is needed. `server.registerSettings` accepts only host definitions. Passing a device definition prevents the plugin from loading.
 
 Call `useSettings(preferences)` in any contributed component. It returns a discriminated state:
 
@@ -4796,7 +5154,17 @@ export default function contribute(server: PluginServerContext) {
 
 Inputs are parsed once in the plugin process; outputs are parsed once on the client. Send schema inputs from the client and return output-schema inputs from the handler; schema transforms run at the receiving side. RPC names start with a lowercase letter and contain lowercase letters, numbers, dots, hyphens, or underscores. `useRpc()` returns a typed async function. Use TanStack Query for request state, caching, and mutations.
 
-Backend handlers receive the same `PaseoApi` as `{ paseo }`. Their connection belongs to the subprocess and closes when the plugin stops. It does not subscribe to timelines or catalog events until plugin code subscribes. Follow the [SDK event contract](/docs/sdk/providers-and-events) for cleanup and timeline replacements. Backend code can use Node APIs and dependencies installed in the plugin directory.
+`defineRpc` and `defineSubscription` accept an optional `permissions` field (`DaemonPermission | readonly DaemonPermission[]`). Any listed permission grants access. Omitting `permissions` defaults internally to `["daemon.manage"]`.
+
+Inside an RPC or subscription handler, `context` carries `{ paseo, account, origin }`:
+
+- `context.paseo` acts as the calling `account` over the daemon's IPC channel. The daemon enforces the caller's live permissions (intersected with its session ceiling) and stamps the caller's account automatically. Changes to the caller's permissions or revocation take effect immediately, including mid-subscription. It works until the RPC handler returns, or until the subscription is released. Later calls on it, or on a handle you got from it, fail with `Caller-scoped context.paseo cannot be used after its handler returned`.
+- `context.account` is the calling `PluginAccount` (`{ id, service, label, permissions, metadata }`).
+- `context.origin` is the `PluginCallOrigin` (`{ sessionId?, agentId?, scheduleId?, transport? }`).
+
+For background timers, webhooks, or explicitly privileged work, use `server.paseo` on `PluginServerContext`. It authenticates as the plugin's own `plugin:<id>` service account (`service: true`) with owner permissions. Service accounts never stamp human chat message attribution.
+
+Backend code can use Node APIs and dependencies installed in the plugin directory. Follow the [SDK event contract](/docs/sdk/providers-and-events) for cleanup and timeline replacements.
 
 ## Stream events from the daemon {#subscriptions}
 

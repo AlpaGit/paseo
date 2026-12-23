@@ -488,19 +488,21 @@ paseo host rm hst_123
 
 :::
 
-:::entry[`paseo access <status|protect|invite|ls|revoke>` — 管理 Daemon 访问控制 {#paseo-access}]
-开启或关闭 daemon 访问保护，并管理账号、已配对设备和一次性邀请。既支持连接运行中的 daemon，也支持在本地 daemon 停止时直接操作 `paseo.db`。
+:::entry[`paseo access <status|enable|disable|require-relay-invites|invite|ls|revoke>` — 管理 Daemon 访问控制 {#paseo-access}]
+开启或关闭访问控制，并管理账号、已配对设备和一次性邀请。既支持连接运行中的 daemon，也支持在本地 daemon 停止时直接操作 `paseo.db`。
 
-| 子命令                     | 参数与行为                                                                                                                                                                                  |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `paseo access status`      | 显示 daemon 当前是开放还是受保护状态，以及你当前的账号身份。                                                                                                                                |
-| `paseo access protect`     | 仅允许已配对设备和有效邀请接入。`--off` 关闭保护；`--relay-only` 保持直连开放而仅保护中继连接。不会移除已设置的 daemon 密码。                                                               |
-| `paseo access invite`      | 创建一次性邀请。`--account <name>` 邀请新成员；`--add-device <accountId>` 为已有账号添加设备；`--role <collaborator\|owner>`（默认 `collaborator`）；`--expires <duration>`（默认 `24h`）。 |
-| `paseo access ls`          | 列出账号、已配对设备和待接受邀请。                                                                                                                                                          |
-| `paseo access revoke <id>` | 吊销账号（`acc_`）、设备（`cred_`）或邀请（`inv_`），并立即断开对应活跃会话。                                                                                                               |
+| 子命令                               | 参数与行为                                                                                                                                                                                  |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `paseo access status`                | 显示访问控制是否开启、中继是否要求邀请，以及你当前的账号身份。                                                                                                                              |
+| `paseo access enable`                | 要求已配对设备、邀请或 daemon 密码。同时要求中继连接提供邀请。                                                                                                                              |
+| `paseo access disable`               | 允许直接网络客户端无需配对即可连接。设置了 daemon 密码时会失败。                                                                                                                            |
+| `paseo access require-relay-invites` | 要求中继连接提供邀请，直连保持开放。无法撤销。                                                                                                                                              |
+| `paseo access invite`                | 创建一次性邀请。`--account <name>` 邀请新成员；`--add-device <accountId>` 为已有账号添加设备；`--role <collaborator\|owner>`（默认 `collaborator`）；`--expires <duration>`（默认 `24h`）。 |
+| `paseo access ls`                    | 列出账号、已配对设备和待接受邀请。                                                                                                                                                          |
+| `paseo access revoke <id>`           | 吊销账号（`acc_`）、设备（`cred_`）或邀请（`inv_`），并立即断开对应活跃会话。                                                                                                               |
 
 ```bash
-paseo access protect
+paseo access enable
 paseo access invite --account Alex --role collaborator --expires 1h
 paseo access invite --add-device owner
 paseo access ls
@@ -583,6 +585,33 @@ paseo plugin init ./my-plugin --server-only
 paseo plugin install owner/slug
 paseo plugin update --all --check
 paseo plugin require my-plugin --offline
+```
+
+:::
+
+:::entry[`paseo auth <ls|login|start|observe|input|cancel|disconnect|revoke>` — 管理插件认证来源 {#paseo-auth}]
+在选定主机上登录、观察和断开插件[认证来源](/docs/reference/plugins#authentication-sources)。该流程独立于 Agent Provider 和 daemon 配对。同一次登录流程中的所有命令必须保持相同的目标与 `PASEO_HOME`，因为 `PASEO_HOME/cli-client-id` 负责标识尝试的所有权。
+
+| 子命令                              | 参数与行为                                                                                                                                                                    |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `paseo auth ls`                     | 列出认证来源、方法 ID、状态及环境变量覆盖（`via: "env_override"`、`envKey`）。                                                                                                |
+| `paseo auth login <source-id>`      | 交互式登录。`--method <method-id>` 指定登录方法；`--no-open` 不自动打开浏览器链接并将流程标记为无界面客户端（`isLocalClient: false`）。按 Ctrl-C 请求取消并以 `130` 退出。    |
+| `paseo auth start <source-id>`      | 异步启动登录尝试并立即返回凭证。`--method <method-id>`。                                                                                                                      |
+| `paseo auth observe <attempt-id>`   | 返回当前尝试快照与下一步命令。传入 `--wait` 等待完成（非交互式调用方需要提供输入时以退出码 `2` 返回；在人工终端上恢复交互式输入）。                                           |
+| `paseo auth input <attempt-id>`     | 提交提示输入（上限 16384 个字符，移除末尾一个换行符）。`--prompt <prompt-id>`（必填），并搭配 `--file <path>`（UTF-8 文件）或 `--stdin`（管道）。切勿将密钥作为位置参数传入。 |
+| `paseo auth cancel <attempt-id>`    | 请求取消。返回 `cancelled`、`terminal` 或 `too_late`（一旦主机准许保存凭据，取消返回退出码 `2`）。                                                                            |
+| `paseo auth disconnect <source-id>` | 清除 `<source-id>` 的本地已保存登录。已有会话仍可保留已发放给它们的凭据。                                                                                                     |
+| `paseo auth revoke <source-id>`     | 仅当认证来源支持远程吊销时可用。在确认远程吊销成功后清除本地登录；远程吊销失败则保留本地登录。                                                                                |
+
+**退出码**：`0` 表示成功或活跃的单次尝试凭证，`1` 表示失败、过期、已取消的尝试或命令错误，`2` 表示非交互式调用需要输入或 `too_late` 取消，`130` 表示观察或选择方法期间按下 Ctrl-C。
+
+```bash
+paseo auth ls
+paseo auth login synthetic-auth --no-open
+paseo auth start <source-id> --method <method-id> --json
+secret-manager read <entry> | paseo auth input <attempt-id> --prompt <prompt-id> --stdin --json
+paseo auth observe <attempt-id> --wait --json
+paseo auth disconnect <source-id>
 ```
 
 :::

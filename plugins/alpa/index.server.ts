@@ -11,6 +11,7 @@ import { contributeSkills } from "./server/skills/feature.js";
 import { contributeRooms } from "./server/rooms/feature.js";
 import { contributeGoal } from "./server/goal/feature.js";
 import { contributeTidy } from "./server/tidy/feature.js";
+import { withOwnPaseo } from "./server/own-paseo.js";
 import { contributeStart } from "./server/start.js";
 
 /** One line per feature. A feature owns its folder in server/, client/ and shared/. */
@@ -31,7 +32,8 @@ const features = [
   contributeStart,
 ];
 
-export default function contribute(server: PluginServerContext) {
+export default function contribute(context: PluginServerContext) {
+  const server = withOwnPaseo(context);
   const cleanups = features.map((feature) => feature(server));
   return async () => {
     await Promise.all(cleanups.map((cleanup) => cleanup()));

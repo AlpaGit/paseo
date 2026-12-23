@@ -137,7 +137,7 @@ export function exposeImportHost(deps: ImportHostDeps): void {
   /** Stores the record and tells the apps. */
   async function save(record: StoredAgentRecord): Promise<void> {
     await agentStorage.upsert(record);
-    agentManager.dispatchStoredAgentState(record);
+    agentManager.dispatchStoredAgentUpdated(record);
   }
 
   /**

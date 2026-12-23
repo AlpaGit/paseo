@@ -123,6 +123,8 @@ echo "$verdict" | jq -e '.passed == true' >/dev/null
 | ----------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | `0`               | 命令执行成功。即使单个使用量报告不可用或失败，`paseo usage` 也会返回 `0`。                                                  |
 | `1`               | 命令失败，包括参数无效、目标缺失或有歧义、无法连接 daemon，或操作被阻止（例如 `PROJECT_REMOVE_BLOCKED` 或非强制归档警告）。 |
+| `2`               | 非交互式 [`paseo auth`](/docs/reference/cli#paseo-auth) 调用需要提示输入，或主机已准许保存凭据导致取消过晚。                |
+| `130`             | 在交互式 [`paseo auth`](/docs/reference/cli#paseo-auth) 登录或方法选择器中按下了 Ctrl-C。                                   |
 | supervisor 退出码 | `paseo daemon run` 在前台保持运行，退出时透传本地 supervisor 进程的退出码。                                                 |
 
 错误信息写入 stderr。使用结构化错误渲染器的命令在传入 `--json` 时会以 JSON 格式输出错误，而 `paseo attach` 等命令仍输出纯文本错误。当 stdout 管道提前关闭（`EPIPE`，例如 `paseo ls | head -n 1`）时，命令会正常结束，不会抛出未捕获错误。
@@ -170,10 +172,12 @@ paseo host add ssh://deploy@build-box --label build-box --meta role=ci
 paseo host ls --json
 ```
 
-### 创建周期性定时任务 {#schedule-a-recurring-task}
+### 创建周期性定时任务并管理访问权限 {#schedule-a-recurring-task-and-manage-access}
 
-使用 [`paseo schedule`](/docs/reference/cli#paseo-schedule) 每 30 分钟启动一个新的 Agent：
+使用 [`paseo schedule`](/docs/reference/cli#paseo-schedule) 每 30 分钟启动一个新的 Agent，或使用 [`paseo access`](/docs/reference/cli#paseo-access) 通过配对设备凭证锁定 daemon 访问权限：
 
 ```bash
 paseo schedule create --every 30m --provider codex --cwd ~/dev/my-app "Check CI status and summarize failures"
+paseo access enable
+paseo access invite --account Alex --role collaborator --expires 2h
 ```

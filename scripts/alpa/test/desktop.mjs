@@ -50,7 +50,7 @@ const env = {
 delete env.PASEO_CORS_ORIGINS;
 
 const launch = (...options) =>
-  run(process.execPath, [path.join(root, "scripts/alpa/start.mjs"), ...options], { env });
+  run(process.execPath, [path.join(root, "scripts/alpa/start.mjs"), ...options, "--here"], { env });
 const cli = async (...args) =>
   (
     await run(

@@ -4,7 +4,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { AgentManager } from "../../../../packages/server/src/server/agent/agent-manager.js";
-import { AgentStorage } from "../../../../packages/server/src/server/agent/agent-storage.js";
+import {
+  AgentStorage,
+  agentStorageSchema,
+} from "../../../../packages/server/src/server/agent/agent-storage.js";
 import {
   createStoredAgentTimeline,
   timelineSchema,
@@ -53,11 +56,11 @@ beforeEach(async () => {
   const logger = createTestLogger();
   database = openDaemonDatabase({
     path: path.join(home, "paseo.db"),
-    modules: [timelineSchema],
+    modules: [timelineSchema, agentStorageSchema],
     logger,
   });
   timeline = createStoredAgentTimeline(database);
-  storage = new AgentStorage(path.join(home, "agents"), logger);
+  storage = new AgentStorage(path.join(home, "agents"), logger, { database });
   [workspaces, schedules, days, now, meanwhile] = [[], [], 7, START, null];
   const agentManager = new AgentManager({ clients: {}, logger, registry: storage, timeline });
   const services = {

@@ -18,7 +18,11 @@ export function contributeAccess(server: PluginServerContext): PluginCleanup {
   const stop = settings.subscribe(apply);
 
   server.addHook("agent.permission.before", async (asked, { paseo }) => {
-    if (full) await acceptOwnPlan(paseo, asked);
+    if (!full) return;
+    // Paseo waits for this hook before it holds the request, which only then takes an answer.
+    void acceptOwnPlan(paseo, asked).catch((error: unknown) =>
+      console.warn("[access] plan", error),
+    );
   });
 
   return () => {

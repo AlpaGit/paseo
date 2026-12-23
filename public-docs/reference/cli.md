@@ -488,19 +488,21 @@ paseo host rm hst_123
 
 :::
 
-:::entry[`paseo access <status|protect|invite|ls|revoke>` — Manage daemon access control {#paseo-access}]
-Turns daemon protection on or off and manages accounts, paired devices, and single-use invitations. Works against a running daemon or directly against `paseo.db` when the local daemon is stopped.
+:::entry[`paseo access <status|enable|disable|require-relay-invites|invite|ls|revoke>` — Manage daemon access control {#paseo-access}]
+Turns access control on or off and manages accounts, paired devices, and single-use invitations. Works against a running daemon or directly against `paseo.db` when the local daemon is stopped.
 
-| Subcommand                 | Flags and behavior                                                                                                                                                                                                                         |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `paseo access status`      | Show whether the daemon is open or protected and which account you are using.                                                                                                                                                              |
-| `paseo access protect`     | Require paired devices or invitations. `--off` turns protection off; `--relay-only` leaves direct connections open and protects relay connections only. Does not remove a daemon password.                                                 |
-| `paseo access invite`      | Create a single-use invitation. `--account <name>` invites a new person; `--add-device <accountId>` adds a device to an existing account; `--role <collaborator\|owner>` (default `collaborator`); `--expires <duration>` (default `24h`). |
-| `paseo access ls`          | List accounts, paired devices, and pending invitations.                                                                                                                                                                                    |
-| `paseo access revoke <id>` | Revoke an account (`acc_`), device (`cred_`), or invitation (`inv_`). Disconnects active sessions immediately.                                                                                                                             |
+| Subcommand                           | Flags and behavior                                                                                                                                                                                                                         |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `paseo access status`                | Show whether access control is on, whether the relay requires invitations, and which account you are using.                                                                                                                                |
+| `paseo access enable`                | Require paired devices, invitations, or the daemon password. Also requires invitations over the relay.                                                                                                                                     |
+| `paseo access disable`               | Let direct network clients connect without pairing. Fails while a daemon password is set.                                                                                                                                                  |
+| `paseo access require-relay-invites` | Require invitations over the relay and leave direct connections open. Cannot be undone.                                                                                                                                                    |
+| `paseo access invite`                | Create a single-use invitation. `--account <name>` invites a new person; `--add-device <accountId>` adds a device to an existing account; `--role <collaborator\|owner>` (default `collaborator`); `--expires <duration>` (default `24h`). |
+| `paseo access ls`                    | List accounts, paired devices, and pending invitations.                                                                                                                                                                                    |
+| `paseo access revoke <id>`           | Revoke an account (`acc_`), device (`cred_`), or invitation (`inv_`). Disconnects active sessions immediately.                                                                                                                             |
 
 ```bash
-paseo access protect
+paseo access enable
 paseo access invite --account Alex --role collaborator --expires 1h
 paseo access invite --add-device owner
 paseo access ls
@@ -583,6 +585,33 @@ paseo plugin init ./my-plugin --server-only
 paseo plugin install owner/slug
 paseo plugin update --all --check
 paseo plugin require my-plugin --offline
+```
+
+:::
+
+:::entry[`paseo auth <ls|login|start|observe|input|cancel|disconnect|revoke>` — Manage plugin authentication sources {#paseo-auth}]
+Signs in to, observes, and disconnects plugin [authentication sources](/docs/reference/plugins#authentication-sources) on the selected host. Independent of agent providers and daemon pairing. Keep the same target and `PASEO_HOME` across a sign-in journey because `PASEO_HOME/cli-client-id` owns attempt observation and input.
+
+| Subcommand                          | Flags and behavior                                                                                                                                                                                                             |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `paseo auth ls`                     | List authentication sources, method IDs, status, and any environment variable override (`via: "env_override"`, `envKey`).                                                                                                      |
+| `paseo auth login <source-id>`      | Interactive sign-in. `--method <method-id>` selects a method when more than one exists; `--no-open` keeps browser links closed and sets `isLocalClient: false` for headless or remote clients. Ctrl-C cancels and exits `130`. |
+| `paseo auth start <source-id>`      | Start an attempt asynchronously and return a receipt immediately. `--method <method-id>`.                                                                                                                                      |
+| `paseo auth observe <attempt-id>`   | Return the current attempt snapshot and next commands. Pass `--wait` to wait for completion (returns exit code `2` when a non-interactive caller must supply input; resumes interactive prompts on a human terminal).          |
+| `paseo auth input <attempt-id>`     | Submit prompt input (max 16384 chars; one trailing line ending stripped). `--prompt <prompt-id>` (required), plus either `--file <path>` (UTF-8 file) or `--stdin` (pipe). Never pass secrets as positional arguments.         |
+| `paseo auth cancel <attempt-id>`    | Request cancellation. Reports `cancelled`, `terminal`, or `too_late` (exit code `2` once the host admits a credential save).                                                                                                   |
+| `paseo auth disconnect <source-id>` | Clear the local saved login for `<source-id>`. Existing sessions can keep credentials already issued to them.                                                                                                                  |
+| `paseo auth revoke <source-id>`     | Available when the source supports remote revocation. Revokes remotely before clearing the local login; retains local state if remote revocation fails.                                                                        |
+
+**Exit codes**: `0` for success or an active one-shot receipt, `1` for a failed, expired, or cancelled attempt or command error, `2` for required non-interactive input or `too_late` cancellation, and `130` for Ctrl-C during observation or method selection.
+
+```bash
+paseo auth ls
+paseo auth login synthetic-auth --no-open
+paseo auth start <source-id> --method <method-id> --json
+secret-manager read <entry> | paseo auth input <attempt-id> --prompt <prompt-id> --stdin --json
+paseo auth observe <attempt-id> --wait --json
+paseo auth disconnect <source-id>
 ```
 
 :::

@@ -157,8 +157,7 @@ export function exposeForkHost(deps: ForkHostDeps): void {
       subscriberAgentId: parentAgentId,
       targetAgentId,
       boundToParent: true,
-      initiallyActive: true,
-      awaitingInitialRun: true,
+      initialState: { kind: "starting" },
     });
   }
 
