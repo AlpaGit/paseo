@@ -504,6 +504,7 @@ function bindClientDirectMethods(inner: AgentClient) {
     checkAvailability: inner.checkAvailability?.bind(inner),
     getDiagnostic: inner.getDiagnostic?.bind(inner),
     copySession: inner.copySession?.bind(inner),
+    deleteSessions: inner.deleteSessions?.bind(inner),
   };
 }
 

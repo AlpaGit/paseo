@@ -21,6 +21,7 @@ import {
   type ProviderSelectorProvider,
 } from "@/provider-selection/provider-selection";
 import { filterSelectableModels } from "@/provider-selection/model-catalog";
+import { rememberedModeId } from "@/provider-selection/resolve-agent-form";
 import { useSessionStore } from "@/stores/session-store";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useDraftProviderOptions } from "@/hooks/use-draft-provider-options";
@@ -1129,7 +1130,7 @@ function buildStagedProviderSwitchDraft(input: {
       targetModel,
       preferred?.thinkingByModel,
     ),
-    modeId: resolveDraftModeId(preferred?.mode, nextEntry),
+    modeId: resolveDraftModeId(rememberedModeId(preferred?.mode, nextEntry), nextEntry),
     remembered: preferred?.options ?? {},
   };
 }

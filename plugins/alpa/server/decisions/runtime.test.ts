@@ -34,7 +34,8 @@ beforeEach(async () => {
   home = await mkdtemp(path.join(tmpdir(), "alpa-decisions-"));
 });
 afterEach(async () => {
-  await rm(home, { recursive: true, force: true });
+  // A write may still be under way in the folder.
+  await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 10 });
 });
 
 /** A host with one chat and Paseo's queue: it takes an id once, and a running turn holds it. */

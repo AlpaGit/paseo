@@ -21,6 +21,7 @@ interface AlpaHostDeps {
   ): Promise<TargetUsageReport[][]>;
   /** Fetches known reports now, those of a source read only on demand included. */
   fetchReports(reportIds: string[]): Promise<UsageReportEntry[]>;
+  invoke(pluginId: string, method: string, input: unknown): Promise<unknown>;
 }
 
 interface UsageTarget {
@@ -68,7 +69,8 @@ export function exposeAlpaHost(deps: AlpaHostDeps): void {
   };
   const launch = async (provider: string) =>
     (await deps.resolveScope({ provider }))?.launch ?? null;
-  Reflect.set(globalThis, HOST, { usage, launch });
+  const call = (method: string, input: unknown) => deps.invoke("alpa", method, input);
+  Reflect.set(globalThis, HOST, { usage, launch, call });
 }
 
 function sourceOf(report: TargetUsageReport): string {

@@ -28,13 +28,18 @@ interface ForkHostDeps {
 /** The end of the reply the copy stops after. Null copies the chat as it stands. */
 export type ForkPoint = { seq: number } | { messageId: string } | null;
 
-interface CopyRequest {
+interface Request {
+  /** The plugin gives the fork what it keeps by agent, before the fork does anything. */
+  onFork(agentId: string): Promise<void>;
+}
+
+interface CopyRequest extends Request {
   agentId: string;
   title: string | null;
   through: ForkPoint;
 }
 
-interface DelegateRequest {
+interface DelegateRequest extends Request {
   agentId: string;
   title: string;
   task: string;
@@ -124,6 +129,7 @@ export function exposeForkHost(deps: ForkHostDeps): void {
       persistence,
     });
     try {
+      await input.onFork(id);
       const fork = await ensureAgentLoaded(id, { agentManager, agentStorage, logger });
       // A tool call the copy caught at work ends in the original alone.
       for (const { item } of await timelineRows(id)) {
@@ -163,9 +169,12 @@ export function exposeForkHost(deps: ForkHostDeps): void {
 
   /** Forks `agentId` into its own subagent, at work on `task`. */
   async function delegate(input: DelegateRequest): Promise<{ agentId: string; copied: boolean }> {
-    const { agentId: parentAgentId, title, task } = input;
+    const { agentId: parentAgentId, title, task, onFork } = input;
     const source = { kind: "agent-message", agentId: parentAgentId } as const;
-    const fork = await copyOrNull({ agentId: parentAgentId, title, through: null }, parentAgentId);
+    const fork = await copyOrNull(
+      { agentId: parentAgentId, title, through: null, onFork },
+      parentAgentId,
+    );
     if (fork) {
       await followFrom(parentAgentId, fork.id);
       try {
@@ -213,6 +222,7 @@ export function exposeForkHost(deps: ForkHostDeps): void {
       provisionalTitle: title,
       firstAgentContext: { prompt: task },
       onAgentReady: async (agent) => {
+        await onFork(agent.id);
         await followFrom(parentAgentId, agent.id);
       },
     });

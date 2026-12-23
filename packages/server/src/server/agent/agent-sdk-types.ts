@@ -1153,6 +1153,8 @@ export interface AgentClient {
    * writing to it. Null when it is not there any more.
    */
   copySession?(input: { sessionId: string; cwd: string }): Promise<AgentPersistenceHandle | null>;
+  /** Deletes sessions for good. Answers those that are gone, with the bytes their files took. */
+  deleteSessions?(sessionIds: string[]): Promise<{ sessionId: string; bytes: number }[]>;
   /**
    * Release any provider-owned resources held by this client (background
    * processes, sockets, cached subprocesses, etc.). Called when the daemon

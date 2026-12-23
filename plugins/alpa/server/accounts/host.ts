@@ -47,6 +47,8 @@ export interface AlpaHost {
   }): Promise<HostUsage>;
   /** What Paseo starts for a provider, once found on this machine. */
   launch(provider: string): Promise<HostLaunch | null>;
+  /** One of this plugin's own RPCs, those of its settings included. */
+  call(method: string, input: unknown): Promise<unknown>;
 }
 
 export function alpaHost(): AlpaHost | null {

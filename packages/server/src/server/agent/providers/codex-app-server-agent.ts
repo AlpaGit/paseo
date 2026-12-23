@@ -9584,6 +9584,36 @@ export class CodexAppServerAgentClient implements AgentClient {
     }
   }
 
+  /** By Codex itself, never by its files: its databases hold the thread too. */
+  async deleteSessions(sessionIds: string[]): Promise<{ sessionId: string; bytes: number }[]> {
+    const gone: { sessionId: string; bytes: number }[] = [];
+    const client = await this.startAppServer();
+    try {
+      for (const threadId of sessionIds) {
+        let bytes = 0;
+        try {
+          const { thread } = (await client.request("thread/read", { threadId })) as {
+            thread?: { path?: string | null };
+          };
+          if (thread?.path) bytes = (await fs.stat(thread.path)).size;
+        } catch {
+          // Its rollout is gone: `thread/delete` still takes what the databases hold.
+        }
+        // Codex only deletes an archived thread; one that is archived already refuses this.
+        await client.request("thread/archive", { threadId }).catch(() => undefined);
+        try {
+          await client.request("thread/delete", { threadId });
+          gone.push({ sessionId: threadId, bytes });
+        } catch (error) {
+          this.logger.warn({ err: error, threadId }, "Codex did not delete a thread");
+        }
+      }
+    } finally {
+      await client.dispose();
+    }
+    return gone;
+  }
+
   private async updateNativeThreadArchiveState(
     handle: AgentPersistenceHandle,
     state: "archive" | "restore",

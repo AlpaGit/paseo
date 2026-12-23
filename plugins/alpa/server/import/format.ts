@@ -67,13 +67,23 @@ const conversationSchema = z.object({
     .optional(),
   settled: z.boolean().default(false),
   pinned: z.number().optional(),
+  snoozed: z.number().optional(),
   launched_by: z.string().optional(),
   draft: z.string().default(""),
   queue: z.array(z.object({ text: z.string() })).default([]),
   wakes: z.array(wakeSchema).default([]),
   questions: z.array(questionSchema).default([]),
   goal: z.object({ text: z.string() }).optional(),
-  room: z.object({}).optional(),
+  room: z
+    .object({
+      projects: z.array(z.string()).default([]),
+      with: z.array(z.string()).default([]),
+      without: z.array(z.string()).default([]),
+      off: z.array(z.string()).default([]),
+      /** The room's messages each member had read. */
+      read: z.record(z.string(), z.number()).default({}),
+    })
+    .optional(),
 });
 export type Conversation = z.infer<typeof conversationSchema>;
 

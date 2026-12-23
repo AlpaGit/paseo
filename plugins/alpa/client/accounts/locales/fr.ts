@@ -45,7 +45,7 @@ export const fr = {
   manualOnlyHint: "La bascule automatique ne prend jamais ce compte.",
   remove: "Retirer",
   removeHint:
-    "Efface sa connexion de cet ordinateur. Ses conversations continuent avec la connexion de cet ordinateur.",
+    "Efface sa connexion de cet ordinateur. Ses conversations continuent sur un autre compte.",
   removeConfirm: "Retirer pour de bon",
   removeAtWorkHint:
     "Conversations au travail sur ce compte\u00a0: {{count}}. Le retirer coupe leur tour. Elles passent ensuite sur une autre connexion.",
@@ -91,8 +91,6 @@ export const fr = {
   rowReasonLimit: "limite atteinte",
   rowReasonWindow: "{{percent}} % de la fenêtre « {{window}} » utilisés, seuil {{threshold}} %",
   rowReasonReset: "une limite est revenue à zéro",
-  rowWaiting:
-    "{{from}} est à sa limite et aucun autre compte n'est libre. Reprise automatique prévue\u00a0: {{time}}.",
   rowBlocked:
     "{{from}} est à sa limite jusqu'à {{time}}. Choisissez un autre compte ci-dessous pour continuer maintenant.",
   rowNewSession:
@@ -113,4 +111,24 @@ export const fr = {
   rowSessionRefused:
     "{{from}} ne peut pas continuer cette session. Revenez au compte précédent, ou ouvrez une nouvelle conversation.",
   loginPagePasteHint: "Connectez-vous, puis collez ici le code que la page affiche.",
+  rowWaiting:
+    "{{from}} est à sa limite. Reprise automatique prévue : {{time}}. Un autre compte, choisi ci-dessous, la fait repartir tout de suite.",
+  rowWaited: "{{from}} était à sa limite.",
+  causeNetwork: "Connexion coupée.",
+  causeBusy: "Serveurs surchargés.",
+  causeServer: "Erreur du serveur.",
+  causeProcess: "L'agent s'est arrêté.",
+  rowRetrying: "Nouvel essai à {{time}} ({{next}} sur {{max}}).",
+  rowGaveUp: "{{max}} essais n'ont rien donné. Écrivez un message pour reprendre.",
+  endResumed: "Repris automatiquement.",
+  endStopped: "Reprise annulée.",
+  endOver: "",
+  stopWaiting: "Annuler la reprise",
+  prefer: "Nouvelles conversations",
+  preferHint: "Elles démarrent sur ce compte, sauf si vous en choisissez un autre.",
+  preferAction: "Utiliser",
+  removeSharedHint:
+    "a1pa garde ce compte et sa connexion. Ses conversations ici passent sur un autre compte.",
+  signInSharedHint:
+    "Ce compte partage sa connexion avec a1pa. En changer ici la change aussi là-bas.",
 };

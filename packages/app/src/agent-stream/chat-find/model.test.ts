@@ -447,3 +447,42 @@ it("counts one match per message from a host that reports no counts", async () =
     model.close();
   }
 });
+
+function shower(load: ChatFindOperations["load"]) {
+  const revealed: string[] = [];
+  const model = new ChatFindModel({
+    search: () => Promise.reject(new Error("Not a search")),
+    load,
+    async reveal(id, text) {
+      revealed.push(`${id}: ${text}`);
+      return { count: 1, occurrence: 0 };
+    },
+    clear() {},
+  });
+  return { model, revealed };
+}
+
+it("shows a message asked from outside the chat, loading it when it is far back", async () => {
+  const loaded: number[] = [];
+  const { model, revealed } = shower(async (_epoch, seq) => {
+    loaded.push(seq);
+    model.updateHistory("epoch", [message(4), message(900)], null);
+  });
+  // The message streamed on since: its row ends after the sequence number asked for.
+  model.updateHistory("epoch", [message(900)], null);
+  const place = { epoch: "epoch", seq: 3, role: "assistant" as const, text: "target" };
+  expect(await model.show(place)).toBeNull();
+  expect(loaded).toEqual([3]);
+  expect(revealed).toEqual(["row-4: target"]);
+  expect(model.getSnapshot()).toMatchObject({ open: false, selectedItemId: "row-4" });
+  expect(await model.show({ ...place, seq: 900 })).toBeNull();
+  expect(loaded).toEqual([3]);
+});
+
+it("says why a message asked from outside the chat cannot be shown", async () => {
+  const { model } = shower(() => Promise.reject(new Error("Host disconnected")));
+  model.updateHistory("epoch", [message(9)], null);
+  const place = { epoch: "epoch", seq: 3, role: "assistant" as const, text: "target" };
+  expect(await model.show(place)).toBe("connection");
+  expect(await model.show({ ...place, epoch: "replaced" })).toBe("historyChanged");
+});

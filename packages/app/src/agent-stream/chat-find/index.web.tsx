@@ -18,17 +18,12 @@ import { useRetainedPanelActive } from "@/components/retained-panel";
 import { hasActiveOverlay } from "@/keyboard";
 import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
-import { planTimelinePromptJump } from "@/timeline/timeline-sync-plan";
-import { ChatFindModel, type ChatFindFailure } from "./model";
+import { ChatFindModel } from "./model";
 import { createFindViewport } from "./viewport.web";
+import { FAILURE_TEXT, loadAround, useAskedMessage } from "./use-asked-message";
 import type { ChatFindProps, ChatFindExpansionProps } from "./types";
 
 const SelectedMessage = createContext<string | null>(null);
-const FAILURE_TEXT: Record<ChatFindFailure, string> = {
-  connection: "paneFind.connectionFailure",
-  historyChanged: "paneFind.historyChangedFailure",
-  reveal: "paneFind.revealFailure",
-};
 const WIDGET_DATASET = { chatFindWidget: "true" };
 const ROOT_STYLE = {
   display: "flex",
@@ -79,13 +74,7 @@ export function ChatFind({
           if (!client) return Promise.reject(new Error("Host disconnected"));
           return client.searchAgentTimeline({ agentId, query, cursor });
         },
-        load(targetEpoch, seq) {
-          return getHostRuntimeStore().fetchAgentTimeline(
-            serverId,
-            agentId,
-            planTimelinePromptJump({ epoch: targetEpoch, seq }),
-          );
-        },
+        load: (targetEpoch, seq) => loadAround(serverId, agentId, targetEpoch, seq),
         ...createFindViewport({
           getBindings: () => bindings.current,
           getRoot: () => root.current,
@@ -102,6 +91,7 @@ export function ChatFind({
   useEffect(() => {
     if (!active) model.close();
   }, [active, model]);
+  useAskedMessage({ agentId, serverId, isReady: active && epoch !== null, model });
   useEffect(() => {
     if (!active || !isInteractive) return;
     const onKeyDown = (event: KeyboardEvent) => {

@@ -1,3 +1,4 @@
+import { adversarialReview } from "./adversarial-review.js";
 import { agentsMd } from "./agents-md.js";
 import { decisions } from "./decisions.js";
 import { frontendDesign } from "./frontend-design.js";
@@ -26,8 +27,7 @@ export const shippedSkills = [
   quietWindows,
   windowsShell,
   parallelAgents,
-  // TEMP: add adversarialReview (./adversarial-review.ts), given to an agent whose work is
-  // reviewed and absent elsewhere (waits for: the automatic review, another part of this plugin).
+  adversarialReview,
   decisions,
   paseoHandoff,
   paseoAdvisor,

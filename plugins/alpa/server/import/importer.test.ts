@@ -196,7 +196,7 @@ function found(look: Look) {
 test("a first import brings chats, their children and their wake-ups, paused", async () => {
   const [a1pa, host] = [new FakeA1pa(), new FakeHost()];
   const importer = newImporter(a1pa, host);
-  const run = await finish(importer, () => importer.start([], []));
+  const run = await finish(importer, () => importer.start({ except: [] }, []));
   expect(run).toMatchObject({ error: null, interrupted: false, done: 2, total: 2 });
 
   expect(host.texts("root")).toEqual(["Fix it", "Done", "plugin"]);
@@ -209,17 +209,17 @@ test("a first import brings chats, their children and their wake-ups, paused", a
   expect(host.records.has(agentIdOf("room"))).toBe(false);
   const { timers, left } = found(await importer.look([]));
   expect(timers).toMatchObject([{ name: "ci", status: "paused", runsInA1pa: true }]);
-  expect(left).toMatchObject([{ kind: "room", title: "room" }]);
+  expect(left).toEqual([]);
 });
 
 test("a second import, in another run of the daemon, makes nothing twice", async () => {
   const [a1pa, host] = [new FakeA1pa(), new FakeHost()];
   const before = newImporter(a1pa, host);
-  await finish(before, () => before.start([], []));
+  await finish(before, () => before.start({ except: [] }, []));
   const importer = newImporter(a1pa, host);
 
   a1pa.written = [];
-  await finish(importer, () => importer.start([], []));
+  await finish(importer, () => importer.start({ except: [] }, []));
   expect(a1pa.written).toEqual(["room"]);
   expect(host.texts("root")).toEqual(["Fix it", "Done", "plugin"]);
   expect(host.schedules.size).toBe(1);
@@ -228,9 +228,9 @@ test("a second import, in another run of the daemon, makes nothing twice", async
 test("what a1pa added since the last import joins the chat it belongs to", async () => {
   const [a1pa, host] = [new FakeA1pa(), new FakeHost()];
   const importer = newImporter(a1pa, host);
-  await finish(importer, () => importer.start([], []));
+  await finish(importer, () => importer.start({ except: [] }, []));
   a1pa.chats[0]?.said.push(["user", "And this"]);
-  const run = await finish(importer, () => importer.start([], []));
+  const run = await finish(importer, () => importer.start({ except: [] }, []));
   expect(run.total).toBe(1);
   expect(host.texts("root")).toEqual(["Fix it", "Done", "plugin", "And this"]);
 });
@@ -238,7 +238,7 @@ test("what a1pa added since the last import joins the chat it belongs to", async
 test("a chat gone on with here, or deleted here, is left as the user made it", async () => {
   const [a1pa, host] = [new FakeA1pa(), new FakeHost()];
   const importer = newImporter(a1pa, host);
-  await finish(importer, () => importer.start([], []));
+  await finish(importer, () => importer.start({ except: [] }, []));
   const mine: Entry = {
     item: { type: "user_message", text: "Mine" },
     provider: "claude",
@@ -248,7 +248,7 @@ test("a chat gone on with here, or deleted here, is left as the user made it", a
   await host.remove(agentIdOf("child"));
   for (const { said } of a1pa.chats) said.push(["user", "Later"]);
 
-  await finish(importer, () => importer.start([], []));
+  await finish(importer, () => importer.start({ except: [] }, []));
   expect(host.texts("root")).toEqual(["Fix it", "Done", "plugin", "Mine"]);
   expect(host.records.has(agentIdOf("child"))).toBe(false);
   const [project] = found(await importer.look([])).projects;
@@ -260,7 +260,7 @@ test("an import cut in the middle of a chat is finished later, that chat whole a
   const cut = newImporter(a1pa, host);
   host.cut = "save";
   a1pa.chats.push({ id: "unwanted", said: [["user", "No"]] });
-  const failed = await finish(cut, () => cut.start(["unwanted"], []));
+  const failed = await finish(cut, () => cut.start({ except: ["unwanted"] }, []));
   expect(failed).toMatchObject({ error: "the disk is full", interrupted: true });
 
   host.cut = null;
@@ -275,7 +275,7 @@ test("undone, it leaves nothing but the chats and the timers the user took over"
   const [a1pa, host] = [new FakeA1pa(), new FakeHost()];
   a1pa.chats.push({ id: "kept", said: [["user", "Mine soon"]], more: { wakes: [wake("mine")] } });
   const importer = newImporter(a1pa, host);
-  await finish(importer, () => importer.start([], []));
+  await finish(importer, () => importer.start({ except: [] }, []));
   await host.write(agentIdOf("kept"), []);
   host.histories.get(agentIdOf("kept"))?.push({
     item: { type: "user_message", text: "Go on" },
@@ -302,10 +302,10 @@ test.each(["before write", "after write"] as const)(
   async (cut) => {
     const [a1pa, host] = [new FakeA1pa(), new FakeHost()];
     const importer = newImporter(a1pa, host);
-    await finish(importer, () => importer.start([], []));
+    await finish(importer, () => importer.start({ except: [] }, []));
     a1pa.chats[0]?.said.push(["user", "And this"], ["a1pa", "Done too"]);
     host.cut = cut;
-    await finish(importer, () => importer.start([], []));
+    await finish(importer, () => importer.start({ except: [] }, []));
 
     host.cut = null;
     const later = newImporter(a1pa, host);
@@ -317,7 +317,7 @@ test.each(["before write", "after write"] as const)(
 test("a chat the user wrote in before its import was told as done is kept", async () => {
   const [a1pa, host] = [new FakeA1pa(), new FakeHost()];
   const first = newImporter(a1pa, host);
-  await finish(first, () => first.start([], []));
+  await finish(first, () => first.start({ except: [] }, []));
   // The ledger as a cut leaves it: without the line that says this chat is whole.
   const ledger = path.join(home, "alpa", "import", "ledger.jsonl");
   const lines = (await readFile(ledger, "utf8")).split("\n");
@@ -341,9 +341,9 @@ test("a result that comes between two imports goes to the row of its call", asyn
   const [a1pa, host] = [new FakeA1pa(), new FakeHost()];
   const importer = newImporter(a1pa, host);
   a1pa.chats[0]?.said.push(["user", "Test it"], ["tool", 'Bash {"command":"npm test"}']);
-  await finish(importer, () => importer.start([], []));
+  await finish(importer, () => importer.start({ except: [] }, []));
   a1pa.chats[0]?.said.push(["echo", "42 passed"]);
-  await finish(importer, () => importer.start([], []));
+  await finish(importer, () => importer.start({ except: [] }, []));
 
   const calls = (host.histories.get(agentIdOf("root")) ?? []).filter(
     ({ item }) => item.type === "tool_call",
@@ -357,7 +357,7 @@ test("a result that comes between two imports goes to the row of its call", asyn
 test("undone, it leaves a workspace where the user has put something", async () => {
   const [a1pa, host] = [new FakeA1pa(), new FakeHost()];
   const importer = newImporter(a1pa, host);
-  await finish(importer, () => importer.start([], []));
+  await finish(importer, () => importer.start({ except: [] }, []));
   host.shared.add(workspaceIdOf("root"));
   await finish(importer, () => importer.undo());
   expect(host.records.size).toBe(0);
@@ -368,7 +368,7 @@ test("a message sent while the import is undone keeps its chat", async () => {
   const [a1pa, host] = [new FakeA1pa(), new FakeHost()];
   a1pa.chats.push({ id: "later", said: [["user", "Hello"]] });
   const importer = newImporter(a1pa, host);
-  await finish(importer, () => importer.start([], []));
+  await finish(importer, () => importer.start({ except: [] }, []));
   const later = agentIdOf("later");
   // The first chat is gone, and the user writes in another that was untouched when it began.
   host.meanwhile = () => {
@@ -388,7 +388,7 @@ test("a wake-up cut while it was made is found again by its own mark, and comes 
   const [a1pa, host] = [new FakeA1pa(), new FakeHost()];
   host.cutSchedule = true;
   const cut = newImporter(a1pa, host);
-  await finish(cut, () => cut.start([], []));
+  await finish(cut, () => cut.start({ except: [] }, []));
   host.cutSchedule = false;
   const importer = newImporter(a1pa, host);
   await finish(importer, () => importer.goOn([]));

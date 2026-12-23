@@ -68,11 +68,21 @@ class SessionStore {
 }
 
 interface ForkHost {
-  copy(input: { agentId: string; title: string | null; through: ForkPoint }): Promise<{
+  copy(input: {
+    agentId: string;
+    title: string | null;
+    through: ForkPoint;
+    onFork(agentId: string): Promise<void>;
+  }): Promise<{
     agentId: string;
     workspaceId: string | null;
   } | null>;
-  delegate(input: { agentId: string; title: string; task: string }): Promise<{
+  delegate(input: {
+    agentId: string;
+    title: string;
+    task: string;
+    onFork(agentId: string): Promise<void>;
+  }): Promise<{
     agentId: string;
     copied: boolean;
   }>;
@@ -113,9 +123,11 @@ async function openChat(history: AgentTimelineItem[]) {
     },
   );
   const subscribe = vi.fn<AgentSubscriptions["subscribe"]>(async () => ({}) as never);
-  const createAgent = vi.fn<BoundCreateAgentCommand>(
-    async () => ({ snapshot: { id: "from-excerpt" } }) as never,
-  );
+  const createAgent = vi.fn<BoundCreateAgentCommand>(async (input) => {
+    if (input.kind === "session") await input.onAgentReady?.({ id: "from-excerpt" } as never);
+    return { snapshot: { id: "from-excerpt" } } as never;
+  });
+  const onFork = vi.fn(async (_agentId: string) => undefined);
   exposeForkHost({
     agentManager,
     agentStorage,
@@ -128,16 +140,22 @@ async function openChat(history: AgentTimelineItem[]) {
     (await agentManager.fetchTimeline(agentId, { limit: 0 })).rows.map(({ item }) =>
       "text" in item ? item.text : `${item.type}:${"status" in item ? item.status : ""}`,
     );
-  return { host, store, agentStorage, source, subscribe, createAgent, texts };
+  return { host, store, agentStorage, source, subscribe, createAgent, onFork, texts };
 }
 
 test("a fork carries the chat, its settings and its session's copy, and leaves the original alone", async () => {
   const chat = await openChat([user("first"), reply("one"), tool]);
   const before = await chat.agentStorage.get(chat.source.id);
 
-  const fork = await chat.host.copy({ agentId: chat.source.id, title: "Fork: A", through: null });
+  const fork = await chat.host.copy({
+    agentId: chat.source.id,
+    title: "Fork: A",
+    through: null,
+    onFork: chat.onFork,
+  });
 
   expect(fork?.workspaceId).toBe("workspace-1");
+  expect(chat.onFork.mock.calls).toEqual([[fork!.agentId]]);
   const record = await chat.agentStorage.get(fork!.agentId);
   expect(record).toMatchObject({
     title: "Fork: A",
@@ -162,6 +180,7 @@ test("a fork up to a reply keeps nothing after it", async () => {
     agentId: chat.source.id,
     title: null,
     through: { messageId: "one" },
+    onFork: chat.onFork,
   });
 
   expect(await chat.texts(fork!.agentId)).toEqual(["first", "one"]);
@@ -171,7 +190,15 @@ test("nothing is created when the session cannot be copied", async () => {
   const chat = await openChat([user("first"), reply("one")]);
   chat.store.canCopy = false;
 
-  expect(await chat.host.copy({ agentId: chat.source.id, title: null, through: null })).toBeNull();
+  expect(
+    await chat.host.copy({
+      agentId: chat.source.id,
+      title: null,
+      through: null,
+      onFork: chat.onFork,
+    }),
+  ).toBeNull();
+  expect(chat.onFork).not.toHaveBeenCalled();
   expect(await chat.agentStorage.listAll()).toHaveLength(1);
 });
 
@@ -183,9 +210,11 @@ test("without a copy, an agent's fork is a subagent given an excerpt of the chat
     agentId: chat.source.id,
     title: "Other path",
     task: "Explore",
+    onFork: chat.onFork,
   });
 
   expect(fork).toEqual({ agentId: "from-excerpt", copied: false });
+  expect(chat.onFork.mock.calls).toEqual([["from-excerpt"]]);
   expect(chat.createAgent).toHaveBeenCalledWith(
     expect.objectContaining({
       initialPrompt: "Explore",

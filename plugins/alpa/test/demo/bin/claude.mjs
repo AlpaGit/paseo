@@ -65,8 +65,30 @@ function converse() {
       : 0;
   const model = option("--model") ?? "claude-opus-5-6";
 
-  createInterface({ input: process.stdin }).on("line", (line) => {
-    const message = JSON.parse(line);
+  const asked = new Map();
+  const approved = new Set();
+  createInterface({ input: process.stdin }).on("line", (line) => receive(JSON.parse(line)));
+  /** "accord": asks for an approval, as a rule of the user's own makes Claude Code do in any mode. */
+  function asksFirst(message) {
+    if (approved.has(message.uuid) || !JSON.stringify(message.message).includes("accord"))
+      return false;
+    const requestId = randomUUID();
+    asked.set(requestId, message);
+    send({
+      type: "control_request",
+      request_id: requestId,
+      request: {
+        subtype: "can_use_tool",
+        tool_name: "Bash",
+        input: { command: "echo demo" },
+        tool_use_id: `toolu_${randomUUID()}`,
+        matched_ask_rule: "Bash(echo:*)",
+        decision_reason_type: "rule",
+      },
+    });
+    return true;
+  }
+  function receive(message) {
     if (message.type === "control_request") {
       const response =
         message.request.subtype === "initialize"
@@ -86,7 +108,14 @@ function converse() {
         response: { subtype: "success", request_id: message.request_id, response },
       });
     }
+    if (message.type === "control_response" && asked.has(message.response?.request_id)) {
+      const waiting = asked.get(message.response.request_id);
+      asked.delete(message.response.request_id);
+      approved.add(waiting.uuid);
+      return receive(waiting);
+    }
     if (message.type !== "user") return;
+    if (asksFirst(message)) return;
     keep({ type: "user", uuid: message.uuid, message: message.message });
     send({
       type: "system",
@@ -154,5 +183,5 @@ function converse() {
       permission_denials: [],
       stop_reason: "end_turn",
     });
-  });
+  }
 }

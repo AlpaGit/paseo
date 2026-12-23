@@ -8,14 +8,13 @@ import {
   AGENT_KEY,
   SWITCH_ROW,
   type AccountView,
+  type FailureCause,
   type RowAccount,
   type SwitchingSettings,
   type SwitchRow,
   type UsageWindow,
 } from "../../shared/accounts/contracts.js";
 import { accountKind, FRESH_PROVIDER_PREFIX, KIND_PROVIDER } from "../../shared/accounts/names.js";
-import { CODEX_SETUP } from "./codex-home.js";
-import { GEMINI_SETUP, geminiHome } from "./gemini-home.js";
 import { isForeignSessionMessage, isLimitMessage, limitScope, parseReset } from "./limits.js";
 import { accountEnv, codexHome, providerEnv } from "./logins.js";
 import {
@@ -26,16 +25,21 @@ import {
   standing,
   windowThreshold,
   type Candidate,
+  type PickInput,
 } from "./policy.js";
 import {
   isDefaultAccount,
+  isOpen,
   type Account,
   type AccountStore,
   type Reading,
   type Wait,
 } from "./store.js";
-import { prepareHome } from "./shared-home.js";
-import { pluginMessageId } from "../message-origin.js";
+import { handedMessageId, isWrittenByUser, pluginMessageId } from "../message-origin.js";
+import { prepareAccount } from "./homes.js";
+import { tellTurnTaken, type TurnToResume } from "./for-switch.js";
+import { MAX_TRIES, passingCause, retryDelay } from "./failures.js";
+import { Waits } from "./waits.js";
 import { NEVER_READ, type UsageReader } from "./usage.js";
 
 type Paseo = PluginHookContext["paseo"];
@@ -61,16 +65,16 @@ const UNKNOWN_RESET_MS = 60 * 60_000;
 /** Providers reset on the minute, give or take. */
 const RESET_MARGIN_MS = 60_000;
 const MAX_WAITS = 3;
-/** A message Paseo did not take, or a chat that was busy, is tried again after this. */
-const RETRY_MS = 60_000;
-/** A wait that has ended, kept with its count until a turn answers. Never due by itself. */
-const RESUMED = Number.MAX_SAFE_INTEGER;
-/** A timer set for hours misses a night's sleep: the clock is looked at this often while waiting. */
-const CLOCK_CHECK_MS = 10 * 60_000;
+/** A turn that ran this long got somewhere: past what a CLI spends on its own tries. */
+const PROGRESS_MS = 10 * 60_000;
+/** A failure that says "in 20 seconds" is believed up to this. */
+const SAID_DELAY_MS = 60 * 60_000;
 
 // Shown in the chat as they are sent, like Paseo's own "Resume working." after a restart.
 const CONTINUE_PROMPT = "Usage limit passed: now on another account. Resume working.";
 const RESET_PROMPT = "Usage limit reset. Resume working.";
+const FAILURE_PROMPT =
+  "A passing failure cut the turn. Resume working, and check whether an action already took effect before repeating it.";
 const NEW_SESSION_PROMPT =
   "Now on another account, in a new session with this chat's history attached. Resume working.";
 
@@ -90,11 +94,26 @@ interface ViewRequest {
   asked?: boolean;
 }
 
+interface Failure {
+  message: string;
+  limited: boolean;
+  cause: FailureCause | null;
+}
+
 interface Move {
   reason: SwitchRow["reason"];
   window?: UsageWindow | null;
   threshold?: number | null;
 }
+
+const NO_DETAIL = {
+  window: null,
+  threshold: null,
+  until: null,
+  wait: null,
+  cause: null,
+  tries: null,
+} as const;
 
 function isUsable(account: Account, reading: Reading | null): boolean {
   if (!reading || reading.state === "signed_out" || reading.state === "unknown") return false;
@@ -123,22 +142,24 @@ export class AccountsRuntime {
   private readonly pending = new Map<string, Move>();
   /** Accounts being removed: no chat opens on one any more. */
   private readonly leaving = new Set<string>();
-  /** Chats whose wait is being acted on: the timer leaves them alone. */
-  private readonly busy = new Map<string, Promise<void>>();
   private paseo: Paseo | null = null;
-  private timer: ReturnType<typeof setTimeout> | null = null;
+  private readonly waits: Waits;
 
-  constructor(private readonly deps: RuntimeDeps) {}
+  constructor(private readonly deps: RuntimeDeps) {
+    const { store, now, log } = deps;
+    const wake = (agentId: string) => this.wake(agentId);
+    this.waits = new Waits({ store, now, log, wake, taken: tellTurnTaken });
+  }
 
   /** With the daemon's start, or the first hook or handler. Picks up the saved waits. */
   attach(paseo: Paseo): void {
     if (this.paseo) return;
     this.paseo = paseo;
-    void this.schedule();
+    this.waits.attach(paseo);
   }
 
   dispose(): void {
-    if (this.timer) clearTimeout(this.timer);
+    this.waits.dispose();
   }
 
   async beforeCreate(request: CreateRequest): Promise<PluginHookResult<"agent.create.before">> {
@@ -172,8 +193,8 @@ export class AccountsRuntime {
     const { store, env, log } = this.deps;
     const account = await this.accountToOpen(request, paseo);
     if (!account) return;
-    // Written down as soon as it is not the CLI's own login: a chat never changes account by itself.
-    const unsaid = await this.isUnsaid(request.metadata[ACCOUNT_KEY], account);
+    // Written down at once: the account of new chats may change, and theirs never by itself.
+    const unsaid = await this.isUnsaid(request.metadata[ACCOUNT_KEY]);
     const patch = {
       ...(request.metadata[AGENT_KEY] === request.agentId ? {} : { [AGENT_KEY]: request.agentId }),
       ...(unsaid ? { [ACCOUNT_KEY]: account.id } : {}),
@@ -192,17 +213,16 @@ export class AccountsRuntime {
     // A chat on the provider made for another account, see `openNewSession`.
     if (own && kind === "codex" && request.provider !== KIND_PROVIDER.codex)
       launch = { CODEX_HOME: await this.userCodexHome(paseo) };
-    if (!own && kind === "codex")
-      await prepareHome(CODEX_SETUP, await this.userCodexHome(paseo), folder);
-    if (!own && kind === "google") await prepareHome(GEMINI_SETUP, geminiHome(env), folder);
+    const usersCodex = () => this.userCodexHome(paseo);
+    if (!own) await prepareAccount(store, account, { env, codexHome: usersCodex });
     if (Object.keys(launch).length === 0) return;
     return { ...request, env: { ...request.env, ...launch } };
   }
 
   /** Also when the chat names an account that was removed while it was closed. */
-  private async isUnsaid(named: unknown, account: Account): Promise<boolean> {
-    if (named === undefined) return !isDefaultAccount(account);
-    return typeof named === "string" && (await this.deps.store.find(named)) === null;
+  private async isUnsaid(named: unknown): Promise<boolean> {
+    if (typeof named !== "string") return true;
+    return (await this.deps.store.find(named)) === null;
   }
 
   private async accountToOpen(request: OpenRequest, paseo: Paseo): Promise<Account | null> {
@@ -219,7 +239,7 @@ export class AccountsRuntime {
     this.turnsStarted.set(agentId, this.deps.now());
     if (this.resuming.delete(agentId)) return;
     this.tried.delete(agentId);
-    void this.deps.store.setWait(agentId, null);
+    void this.waits.end(agentId, "over");
   }
 
   closed(agentId: string): void {
@@ -245,25 +265,56 @@ export class AccountsRuntime {
     const running = (await this.deps.store.find(this.opened.get(agent.id))) ?? chosen;
     if (!chosen || !running) return;
     const handle = paseo.agents.ref(agent.id);
+    const failure =
+      outcome.kind === "failed" ? await this.readFailure(running, outcome.error) : null;
 
-    const limited = outcome.kind === "failed" && (await this.isLimit(running, outcome.error));
-    if (chosen.id !== running.id) {
-      if (limited) await this.noteLimit(running, outcome.error.message, handle);
-      const move = this.pending.get(agent.id) ?? { reason: "manual" };
-      const applied = await this.reopen(handle, running, chosen, move);
-      if (limited && applied !== "after_turn")
-        await this.resume(handle, chosen, CONTINUE_PROMPT, endedAt);
-      return;
-    }
-    if (limited) return this.afterLimit(agent, handle, running, outcome.error.message, endedAt);
-    if (outcome.kind === "failed" && isForeignSessionMessage(outcome.error.message))
-      return this.openNewSession(handle, running, paseo);
+    if (chosen.id !== running.id)
+      return this.afterMovedTurn(handle, { from: running, to: chosen }, failure, endedAt);
+    if (failure) return this.afterFailedTurn(agent, handle, running, failure, endedAt, paseo);
+    // Answered, or stopped by the user: nothing is left to resume.
+    await this.waits.end(agent.id, "over");
     if (outcome.kind !== "completed") return;
     this.tried.delete(agent.id);
-    await this.deps.store.setWait(agent.id, null);
     await handle.refresh();
     await this.deps.store.clearLimits(running.id, handle.current()?.model ?? null);
     await this.beforeLimit(agent, handle, running);
+  }
+
+  /** The user chose another account while the turn ran. */
+  private async afterMovedTurn(
+    handle: AgentHandle,
+    { from, to }: { from: Account; to: Account },
+    failure: Failure | null,
+    endedAt: number,
+  ): Promise<void> {
+    if (failure?.limited) await this.noteLimit(from, failure.message, handle);
+    const move = this.pending.get(handle.id) ?? { reason: "manual" };
+    const applied = await this.reopen(handle, from, to, move);
+    if (applied === "after_turn" || !failure || !(failure.limited || failure.cause)) return;
+    await this.resume(handle, to, failure.limited ? CONTINUE_PROMPT : FAILURE_PROMPT, endedAt);
+  }
+
+  private async readFailure(
+    account: Account,
+    error: { message: string; code?: string },
+  ): Promise<Failure> {
+    const limited = await this.isLimit(account, error);
+    return { message: error.message, limited, cause: limited ? null : passingCause(error) };
+  }
+
+  private async afterFailedTurn(
+    agent: HookAgent,
+    handle: AgentHandle,
+    account: Account,
+    { message, limited, cause }: Failure,
+    failedAt: number,
+    paseo: Paseo,
+  ): Promise<void> {
+    if (limited) return this.afterLimit(agent, handle, account, message, failedAt);
+    if (isForeignSessionMessage(message)) return this.openNewSession(handle, account, paseo);
+    if (cause) return this.afterFailure(handle, account, { message, cause }, failedAt);
+    // Refused for good, or in words nothing knows: the user reads it, and decides.
+    await this.waits.end(handle.id, "over");
   }
 
   /** The user's choice. The session, its settings and its history stay; only the login changes. */
@@ -328,6 +379,8 @@ export class AccountsRuntime {
           name: account.name,
           manualOnly: account.manualOnly,
           isDefault: isDefaultAccount(account),
+          isPreferred: account.id === (await store.preferred(account.kind)),
+          isShared: account.adopted !== undefined,
           email: reading.email,
           plan: reading.plan,
           state: reading.state,
@@ -439,7 +492,7 @@ export class AccountsRuntime {
     const chosen = agent.metadata?.[ACCOUNT_KEY];
     const account = typeof chosen === "string" ? await this.deps.store.find(chosen) : null;
     // A removed account leaves its chats on the CLI's own login.
-    return account?.kind === kind && !this.leaving.has(account.id)
+    return account?.kind === kind && isOpen(account) && !this.leaving.has(account.id)
       ? account
       : this.deps.store.fallback(kind, this.leaving);
   }
@@ -452,7 +505,7 @@ export class AccountsRuntime {
     const agent = parent.current();
     if (!agent || accountKind(agent.provider) !== accountKind(request.provider)) return null;
     const account = await this.accountOf(agent);
-    return account && !isDefaultAccount(account) ? account : null;
+    return account;
   }
 
   private async candidates(
@@ -475,6 +528,7 @@ export class AccountsRuntime {
           key: reading?.key ?? null,
           signedIn: isUsable(account, reading),
           manualOnly: account.manualOnly,
+          threshold: account.threshold,
           limitedUntil: await store.limitedUntil(account.id, model),
           windows: reading && reading.windows.length > 0 ? reading.windows : null,
           readAt: reading?.readAt ?? null,
@@ -521,10 +575,7 @@ export class AccountsRuntime {
     const model = handle.current()?.model ?? null;
     const until = await this.noteLimit(account, message, handle);
     const settings = await this.deps.settings();
-    if (!settings.auto) {
-      await this.note(handle, account, null, { event: "blocked", reason: "limit", until });
-      return;
-    }
+    if (!settings.auto) return this.wait(agent.id, handle, account, [], until);
     const tried = this.tried.get(agent.id) ?? new Set<string>();
     this.tried.set(agent.id, tried.add(account.id));
     const { current, candidates } = await this.candidates(
@@ -541,10 +592,72 @@ export class AccountsRuntime {
       : pickAfterLimit({ candidates, current, model, settings, now, tried });
     const target = await this.deps.store.find(pick?.id);
     if (!target) return this.wait(agent.id, handle, account, candidates, until);
-    const { window } = standing(current.windows, model, settings, now);
-    await this.act(agent.id, () =>
+    const { window } = standing(current.windows, model, settings, now, current.threshold);
+    await this.waits.act(agent.id, () =>
       this.moveAndResume(handle, account, target, { reason: "limit", window }, failedAt),
     );
+  }
+
+  /** The CLI gave up on a failure that passes by itself: the turn is asked again, later and later. */
+  private async afterFailure(
+    handle: AgentHandle,
+    account: Account,
+    { message, cause }: { message: string; cause: FailureCause },
+    failedAt: number,
+  ): Promise<void> {
+    await handle.refresh();
+    if (!handle.current() || handle.archivedAt || this.wroteSince(handle.id, failedAt)) return;
+    const saved = await this.waits.get(handle.id);
+    const ran = failedAt - (this.turnsStarted.get(handle.id) ?? failedAt);
+    const next = (ran < PROGRESS_MS ? (saved?.tries ?? 0) : 0) + 1;
+    const row = { ...NO_DETAIL, from: await this.describe(account), to: null, cause };
+    if (next > MAX_TRIES) {
+      await this.waits.end(handle.id, "over");
+      const tries = { next, max: MAX_TRIES };
+      return this.note(handle, account, null, {
+        event: "gave_up",
+        reason: "failure",
+        cause,
+        tries,
+      });
+    }
+    const said = (parseReset(message, failedAt) ?? failedAt) - failedAt;
+    const delay = Math.max(retryDelay(next, handle.id), said <= SAID_DELAY_MS ? said + 1_000 : 0);
+    const until = failedAt + delay;
+    const text = cause === "process" ? await this.withUnanswered(handle) : FAILURE_PROMPT;
+    if (this.wroteSince(handle.id, failedAt)) return;
+    await this.waits.open(
+      handle.id,
+      {
+        until,
+        accountId: account.id,
+        attempts: saved?.attempts ?? 0,
+        text,
+        cause,
+        tries: next,
+      },
+      {
+        ...row,
+        event: "retrying",
+        reason: "failure",
+        until,
+        tries: { next, max: MAX_TRIES },
+      },
+    );
+  }
+
+  /** A CLI that died before it did anything may not have kept the message: it is said again. */
+  private async withUnanswered(handle: AgentHandle): Promise<string> {
+    const { entries } = await handle.timeline.refetch({
+      direction: "tail",
+      limit: 1,
+      wholeTurns: true,
+    });
+    const items = entries.map(({ item }) => item);
+    const asked = items.findLast((item) => item.type === "user_message");
+    const worked = items.some(({ type }) => type === "tool_call" || type === "reasoning");
+    if (worked || asked?.type !== "user_message" || !isWrittenByUser(asked)) return FAILURE_PROMPT;
+    return `${FAILURE_PROMPT}\n\nThe message it was to answer:\n\n${asked.text}`;
   }
 
   private async moveAndResume(
@@ -556,14 +669,18 @@ export class AccountsRuntime {
   ): Promise<void> {
     const { store, now } = this.deps;
     const text = move.reason === "reset" ? RESET_PROMPT : CONTINUE_PROMPT;
-    const attempts = (await store.waits())[handle.id]?.attempts ?? 0;
+    const saved = await this.waits.get(handle.id);
     // Written before the move: a stop between the two still resumes the turn.
     await store.setWait(handle.id, {
       until: now(),
       accountId: to.id,
-      attempts,
+      attempts: saved?.attempts ?? 0,
       text,
       messageId: null,
+      cause: null,
+      tries: 0,
+      row: saved?.row ?? null,
+      handed: saved?.handed ?? null,
     });
     await handle.setMetadata({ [ACCOUNT_KEY]: to.id });
     let applied: Applied;
@@ -574,7 +691,7 @@ export class AccountsRuntime {
       throw error;
     }
     if (applied === "after_turn" && !this.wroteSince(handle.id, since))
-      return this.postpone(handle.id);
+      return this.waits.postpone(handle.id);
     await this.resume(handle, to, text, since);
   }
 
@@ -591,7 +708,7 @@ export class AccountsRuntime {
     const { windows } = await this.readNow(account, USAGE_AGE_MS);
     const live = handle.current();
     const model = live?.model ?? null;
-    const tightest = standing(windows, model, settings, now);
+    const tightest = standing(windows, model, settings, now, account.threshold);
     // Reopening ends what the agent left running after its turn: a choice for the user only.
     if (!tightest.overThreshold || (live?.backgroundWork?.count ?? 0) > 0) return;
     const { current, candidates } = await this.candidates(
@@ -609,7 +726,7 @@ export class AccountsRuntime {
       await this.reopen(handle, account, target, {
         reason: "threshold",
         window: tightest.window,
-        threshold: windowThreshold(tightest.window, settings),
+        threshold: windowThreshold(tightest.window, settings, account.threshold),
       });
     } catch (error) {
       await handle.setMetadata({ [ACCOUNT_KEY]: account.id });
@@ -667,13 +784,17 @@ export class AccountsRuntime {
     since: number,
   ): Promise<void> {
     const { store, now, log } = this.deps;
-    if (this.wroteSince(handle.id, since)) return store.setWait(handle.id, null);
+    if (this.wroteSince(handle.id, since)) return void (await this.waits.end(handle.id, "over"));
     const saved = (await store.waits())[handle.id];
     const messageId = saved?.messageId ?? pluginMessageId("accounts");
     const wait: Wait = {
+      attempts: saved?.attempts ?? 0,
+      tries: saved?.tries ?? 0,
+      cause: saved?.cause ?? null,
+      row: saved?.row ?? null,
+      handed: saved?.handed ?? null,
       until: now(),
       accountId: account.id,
-      attempts: saved?.attempts ?? 0,
       text: saved?.messageId ? saved.text : text,
       messageId,
     };
@@ -684,52 +805,74 @@ export class AccountsRuntime {
     } catch (error) {
       this.resuming.delete(handle.id);
       log("a chat could not be resumed yet", error);
-      return this.postpone(handle.id);
+      return this.waits.postpone(handle.id);
     }
-    // Its turn may be over already, and the wait with it.
-    if ((await store.waits())[handle.id]?.messageId === messageId)
-      await store.setWait(handle.id, { ...wait, until: RESUMED, messageId: null });
+    await this.waits.sent(handle.id, wait);
   }
 
   /** The user moved a chat that waits: it goes on there as soon as that account can. */
   private async waitOn(handle: AgentHandle, account: Account): Promise<void> {
     const { store, now } = this.deps;
-    const wait = (await store.waits())[handle.id];
+    const wait = await this.waits.get(handle.id);
     if (!wait) return;
-    if (wait.until === RESUMED) return store.setWait(handle.id, null);
+    if (!wait.pending) return void (await this.waits.end(handle.id, "over"));
     const limited = await store.limitedUntil(account.id, handle.current()?.model ?? null);
     const until = limited !== null && limited > now() ? limited + RESET_MARGIN_MS : now();
-    const text = wait.messageId ? wait.text : CONTINUE_PROMPT;
-    await store.setWait(handle.id, { ...wait, until, accountId: account.id, text });
-    await this.schedule();
+    const text = wait.messageId || wait.cause ? wait.text : CONTINUE_PROMPT;
+    await this.waits.change(handle.id, { until, accountId: account.id, text });
+    await this.waits.schedule();
   }
 
-  private async postpone(agentId: string): Promise<void> {
-    const { store, now } = this.deps;
-    const wait = (await store.waits())[agentId];
-    if (!wait || wait.until === RESUMED) return;
-    await store.setWait(agentId, { ...wait, until: Math.max(wait.until, now() + RETRY_MS) });
-  }
-
-  /** Acts on a chat's wait, one at a time. What fails is tried again later: the wait is still there. */
-  private async act(agentId: string, run: () => Promise<void>): Promise<void> {
-    const before = this.busy.get(agentId);
-    const action = (async () => {
-      await before?.catch(() => undefined);
-      try {
-        await run();
-      } catch (error) {
-        await this.postpone(agentId);
-        throw error;
-      }
-    })();
-    this.busy.set(agentId, action);
-    try {
-      await action;
-    } finally {
-      if (this.busy.get(agentId) === action) this.busy.delete(agentId);
-      await this.schedule();
+  async resumeTurns(paseo: Paseo, turns: readonly TurnToResume[]): Promise<void> {
+    this.attach(paseo);
+    const waits = turns.map(({ agentId, key, text, until }) => ({
+      agentId,
+      wait: {
+        until: until ?? 0,
+        accountId: "",
+        attempts: 0,
+        text,
+        messageId: handedMessageId(key),
+        cause: null,
+        tries: 0,
+        row: null,
+        handed: key,
+      },
+    }));
+    const taken = new Set(await this.waits.take(waits));
+    for (const { agentId, why, until } of turns) {
+      if (!taken.has(agentId) || why !== "limit" || !until || until <= this.deps.now()) continue;
+      const handle = paseo.agents.ref(agentId);
+      await handle.refresh();
+      const agent = handle.current();
+      const account = agent && (await this.accountOf(agent));
+      if (!account) continue;
+      const row = { ...NO_DETAIL, from: await this.describe(account), to: null, until };
+      await this.waits.show(agentId, { ...row, event: "waiting", reason: "limit" });
     }
+  }
+
+  /** Going back to a1pa, which has them. */
+  async dropTurns(): Promise<void> {
+    const { store } = this.deps;
+    for (const [agentId, { handed }] of Object.entries(await store.waits()))
+      if (handed) await store.setWait(agentId, null);
+  }
+
+  /** The agents a turn of a1pa's is still to be resumed on. */
+  async turnsWaiting(): Promise<string[]> {
+    const waits = Object.entries(await this.deps.store.waits());
+    return waits.filter(([, { handed, text }]) => handed && text !== "").map(([id]) => id);
+  }
+
+  /** The user's Stop on a wait. False when the chat had already gone on. */
+  async stopWaiting(agentId: string): Promise<boolean> {
+    let stopped = false;
+    await this.waits.act(agentId, async () => {
+      if ((await this.waits.get(agentId))?.pending)
+        stopped = await this.waits.end(agentId, "stopped");
+    });
+    return stopped;
   }
 
   /** The other account cannot read the session: a new one starts there, given the chat's history. */
@@ -780,9 +923,9 @@ export class AccountsRuntime {
     candidates: readonly Candidate[],
     until: number,
   ): Promise<void> {
-    const attempts = ((await this.deps.store.waits())[agentId]?.attempts ?? 0) + 1;
+    const attempts = ((await this.waits.get(agentId))?.attempts ?? 0) + 1;
     if (attempts > MAX_WAITS) {
-      await this.deps.store.setWait(agentId, null);
+      await this.waits.end(agentId, "over");
       await this.note(handle, account, null, { event: "blocked", reason: "limit", until });
       return;
     }
@@ -795,44 +938,25 @@ export class AccountsRuntime {
           : [],
       );
     const first = Math.min(until, ...resets) + RESET_MARGIN_MS;
-    await this.deps.store.setWait(agentId, {
-      until: first,
-      accountId: account.id,
-      attempts,
-      text: RESET_PROMPT,
-      messageId: null,
-    });
-    await this.note(handle, account, null, { event: "waiting", reason: "limit", until: first });
-    await this.schedule();
-  }
-
-  /** One timer for all waits, none when nothing waits. */
-  private async schedule(): Promise<void> {
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = null;
-    const due = Object.entries(await this.deps.store.waits())
-      .filter(([agentId, wait]) => wait.until !== RESUMED && !this.busy.has(agentId))
-      .map(([, wait]) => wait.until);
-    if (due.length === 0) return;
-    const delay = Math.min(Math.max(Math.min(...due) - this.deps.now(), 0), CLOCK_CHECK_MS);
-    if (this.timer) return;
-    this.timer = setTimeout(() => void this.wakeDue(), delay);
-    this.timer.unref();
-  }
-
-  private async wakeDue(): Promise<void> {
-    const now = this.deps.now();
-    const waits = Object.entries(await this.deps.store.waits());
-    await Promise.all(
-      waits
-        .filter(([agentId, wait]) => wait.until <= now && !this.busy.has(agentId))
-        .map(([agentId]) =>
-          this.act(agentId, () => this.wake(agentId)).catch((error: unknown) =>
-            this.deps.log("could not resume a chat after a reset", error),
-          ),
-        ),
+    await this.waits.open(
+      agentId,
+      {
+        until: first,
+        accountId: account.id,
+        attempts,
+        text: RESET_PROMPT,
+        cause: null,
+        tries: 0,
+      },
+      {
+        ...NO_DETAIL,
+        event: "waiting",
+        reason: "limit",
+        until: first,
+        from: await this.describe(account),
+        to: null,
+      },
     );
-    await this.schedule();
   }
 
   private async wake(agentId: string): Promise<void> {
@@ -842,28 +966,38 @@ export class AccountsRuntime {
     await handle.refresh();
     const agent = handle.current();
     const account = agent && !agent.archivedAt ? await this.accountOf(agent) : null;
+    // Nobody is left to tell.
     if (!agent || !account) return store.setWait(agentId, null);
+    if (await this.waits.isOnlyToTell(agentId)) return this.waits.tellTaken(agentId);
     // A turn the user started takes the wait back by itself.
     if (agent.status === "running" || agent.status === "initializing")
-      return this.postpone(agentId);
-    const wait = (await store.waits())[agentId];
-    if (!wait || wait.until === RESUMED) return;
+      return this.waits.postpone(agentId);
+    const wait = await this.waits.get(agentId);
+    if (!wait?.pending) return;
     const now = this.deps.now();
-    if (wait.messageId) return this.resume(handle, account, wait.text, now);
+    // Asked again as it is: after a failure on the same account, or for a message already tried.
+    if (wait.messageId || wait.cause) return this.resume(handle, account, wait.text, now);
     const { current, candidates } = await this.candidates(
       account.kind,
       account.id,
       agent.model,
       DECISION_WAIT_MS,
     );
-    const settings = await this.deps.settings();
-    const pick =
-      current && (current.limitedUntil ?? 0) > now
-        ? pickAfterLimit({ candidates, current, model: agent.model, settings, now })
-        : null;
-    const target = await store.find(pick?.id);
+    const target = await this.elsewhere({ candidates, current, model: agent.model, now });
     if (target) return this.moveAndResume(handle, account, target, { reason: "reset" }, now);
     await this.resume(handle, account, wait.text || RESET_PROMPT, now);
+  }
+
+  /** Where a chat whose own account is still at its limit goes on, switching being on. */
+  private async elsewhere({
+    current,
+    ...input
+  }: Omit<PickInput, "settings" | "current"> & {
+    current: Candidate | undefined;
+  }): Promise<Account | null> {
+    const settings = await this.deps.settings();
+    if (!settings.auto || !current || (current.limitedUntil ?? 0) <= input.now) return null;
+    return this.deps.store.find(pickAfterLimit({ ...input, current, settings })?.id);
   }
 
   private async describe(account: Account): Promise<RowAccount> {
@@ -878,9 +1012,7 @@ export class AccountsRuntime {
     row: Pick<SwitchRow, "event" | "reason"> & Partial<SwitchRow>,
   ): Promise<void> {
     const data: SwitchRow = {
-      window: null,
-      threshold: null,
-      until: null,
+      ...NO_DETAIL,
       ...row,
       from: await this.describe(from),
       to: to ? await this.describe(to) : null,

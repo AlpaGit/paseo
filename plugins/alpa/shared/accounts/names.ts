@@ -31,21 +31,25 @@ export function accountKind(provider: string | null | undefined): AccountKind | 
 }
 
 /**
- * The account of a chat that names none: the CLI's own login, or the first signed-in account when
- * the CLI is signed out.
+ * The account of a chat that names none: the preferred one, the CLI's own login unless another was
+ * chosen, or the first signed-in account when that one is signed out.
  */
 export function fallbackAccount<
-  Account extends { id: string; kind: AccountKind; state: AccountState; manualOnly: boolean },
+  Account extends {
+    id: string;
+    kind: AccountKind;
+    state: AccountState;
+    manualOnly: boolean;
+    isPreferred: boolean;
+  },
 >(accounts: readonly Account[], kind: AccountKind): Account | undefined {
-  const own = accounts.find((account) => account.id === kind);
+  const ofKind = accounts.filter((account) => account.kind === kind);
+  const own = ofKind.find((account) => account.isPreferred) ?? ofKind.find(({ id }) => id === kind);
   if (own?.state !== "signed_out") return own;
   return (
-    accounts.find(
+    ofKind.find(
       (account) =>
-        account.kind === kind &&
-        !account.manualOnly &&
-        account.state !== "signed_out" &&
-        account.state !== "unknown",
+        !account.manualOnly && account.state !== "signed_out" && account.state !== "unknown",
     ) ?? own
   );
 }

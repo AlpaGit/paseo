@@ -49,6 +49,14 @@ interface Snapshot {
   count: number;
   failure: ChatFindFailure | null;
 }
+/** A message something outside the chat asks to show, and the text to mark in it. */
+export interface ChatFindPlace {
+  epoch: string;
+  seq: number;
+  role: Location["role"];
+  text: string;
+}
+
 export interface ChatFindOperations {
   search(query: string, cursor?: number): Promise<AgentTimelineSearchPayload>;
   load(epoch: string, seq: number): Promise<unknown>;
@@ -112,6 +120,36 @@ export class ChatFindModel {
   readonly close = () => {
     this.cancel();
     this.publish({ open: false, phase: "idle", selectedItemId: null, count: 0, failure: null });
+  };
+  /** Shows one message without opening the find widget. Gives why it could not, if so. */
+  readonly show = async (place: ChatFindPlace): Promise<ChatFindFailure | null> => {
+    this.close();
+    const signal = this.abort.signal;
+    try {
+      await this.reach(place, signal);
+      return null;
+    } catch (error) {
+      if (signal.aborted) return null;
+      return error instanceof ChatFindFailureError ? error.failure : "connection";
+    }
+  };
+  private async reach({ epoch, seq, role, text }: ChatFindPlace, signal: AbortSignal) {
+    if (this.epoch !== epoch) throw new ChatFindFailureError("historyChanged");
+    this.resultEpoch = epoch;
+    const location = { seq, role, count: 1 };
+    let target = this.target(location, true);
+    if (!target) {
+      await tagged("connection", this.operations.load(epoch, seq));
+      if (signal.aborted) return;
+      target = await this.waitForTarget(location, signal);
+    }
+    if (signal.aborted) return;
+    this.publish({ selectedItemId: target.id });
+    await tagged("reveal", this.operations.reveal(target.id, text, 0, signal));
+  }
+  /** Ends the marks of `show`. The message stays whole, so nothing moves under the reader. */
+  readonly unmark = () => {
+    if (!this.state.open) this.operations.clear();
   };
   readonly setQuery = (query: string) => {
     this.cancel();

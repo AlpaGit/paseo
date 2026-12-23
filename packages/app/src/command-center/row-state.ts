@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useSyncExternalStore } from "re
 import { useSyncExternalStoreWithSelector } from "use-sync-external-store/shim/with-selector";
 import type { MatchRange } from "@getpaseo/protocol/search/text-match";
 import { findHighlightRanges } from "@/components/ui/highlighted-text-segments";
+import { findMessageWords } from "./message-words";
 import { createCommandCenterInteraction, type CommandCenterInteraction } from "./interaction";
 
 /**
@@ -36,22 +37,25 @@ export function useCommandCenterPointerHover(): boolean {
 
 /**
  * The characters of `text` the query marks. A keystroke that leaves them the same does not
- * re-render the text.
+ * re-render the text. `message` marks what the message search finds: words, whatever their accents.
  */
 export function useQueryHighlightRanges(
   text: string,
-  options?: { typoTolerant?: boolean },
+  options?: { typoTolerant?: boolean; message?: boolean },
 ): readonly MatchRange[] {
   const interaction = useContext(RowStateContext);
   const typoTolerant = options?.typoTolerant ?? false;
+  const message = options?.message ?? false;
   const selectRanges = useCallback(
     (snapshot: ReturnType<CommandCenterInteraction["getSnapshot"]>) =>
-      findHighlightRanges(
-        snapshot.projectedQuery,
-        text,
-        typoTolerant ? { typoTolerant: true } : undefined,
-      ),
-    [text, typoTolerant],
+      message
+        ? findMessageWords(text, snapshot.projectedQuery).ranges
+        : findHighlightRanges(
+            snapshot.projectedQuery,
+            text,
+            typoTolerant ? { typoTolerant: true } : undefined,
+          ),
+    [message, text, typoTolerant],
   );
   return useSyncExternalStoreWithSelector(
     interaction.subscribe,

@@ -98,6 +98,8 @@ import {
   foldHookFeatureValues,
   type ProviderOptionsPatch,
 } from "./option-controls.js";
+import { answerInFullAccess } from "../plugins/builtin/alpa-access.js";
+import { goesOn } from "../plugins/builtin/alpa-goal.js";
 import { answerFromToolPolicy, inheritToolPolicy, preapprovedMcpTools } from "./tool-policy.js";
 import { startAgentRun } from "./agent-prompt.js";
 import {
@@ -4928,7 +4930,7 @@ export class AgentManager {
     );
   }
 
-  private async archiveSnapshotUnlocked(
+  async archiveSnapshotUnlocked(
     agentId: string,
     archivedAt: string,
     options?: {
@@ -8636,7 +8638,8 @@ export class AgentManager {
     agent: ActiveManagedAgent,
     request: AgentPermissionRequest,
   ): Promise<boolean> {
-    const response = answerFromToolPolicy(agent.config.toolPolicy, request);
+    const response =
+      answerFromToolPolicy(agent.config.toolPolicy, request) ?? answerInFullAccess(agent, request);
     if (!response) return false;
     const details = {
       agentId: agent.id,
@@ -8682,7 +8685,9 @@ export class AgentManager {
   private holdToolPolicyRequests(agent: ActiveManagedAgent): AgentPermissionRequest[] {
     if (this.historySessions.has(agent.session)) return [];
     const held = Array.from(agent.pendingPermissions.values()).filter(
-      (request) => answerFromToolPolicy(agent.config.toolPolicy, request) !== null,
+      (request) =>
+        (answerFromToolPolicy(agent.config.toolPolicy, request) ??
+          answerInFullAccess(agent, request)) !== null,
     );
     for (const request of held) agent.pendingPermissions.delete(request.id);
     return held;
@@ -9092,7 +9097,7 @@ export class AgentManager {
       return;
     }
 
-    const finished = previousStatus === "running" && currentStatus === "idle";
+    const finished = previousStatus === "running" && currentStatus === "idle" && !goesOn(agent.id);
     if (agent.attention.requiresAttention) {
       // The unread finish stays the same; the notifier knows whether the user was told about it.
       if (finished && agent.attention.attentionReason === "finished") {

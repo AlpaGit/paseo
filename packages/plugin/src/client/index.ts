@@ -52,6 +52,9 @@ export type {
   PluginAgentCommandContext,
   PluginCommandCenterActionItem,
   PluginCommandCenterItemContribution,
+  PluginFoundMessage,
+  PluginMessageSearchContribution,
+  PluginMessageSearchObserver,
   PluginClientSlashCommandContribution,
   SettingsState,
 } from "./contracts.js";

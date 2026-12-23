@@ -6,6 +6,7 @@ import {
   pickAfterLimit,
   pickBeforeLimit,
   standing,
+  windowThreshold,
   type Candidate,
 } from "./policy.js";
 
@@ -124,4 +125,13 @@ test("an account answers again once its last full window has reset", () => {
   expect(fullUntil([fiveHours(100), week(100)], null, NOW)).toBe(NOW + 50 * HOUR);
   expect(fullUntil([fiveHours(100), week(40)], null, NOW)).toBe(NOW + HOUR);
   expect(fullUntil([fiveHours(80)], null, NOW)).toBeNull();
+});
+
+test("an account's own threshold holds for it alone, and for its week when none is set", () => {
+  const own = account("now", [fiveHours(75)], { threshold: 70 });
+  const roomy = account("free", [fiveHours(5)]);
+  expect(pick(pickBeforeLimit, own, [roomy])).toBe("free");
+  expect(pick(pickBeforeLimit, { ...own, threshold: undefined }, [roomy])).toBeNull();
+  expect(windowThreshold(week(0), { ...settings, weekThreshold: null }, 70)).toBe(70);
+  expect(windowThreshold(week(0), { ...settings, weekThreshold: 95 }, 70)).toBe(95);
 });

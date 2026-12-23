@@ -14,6 +14,7 @@ import type {
   PluginCommandCenterActionItem,
   PluginCommandCenterItemContribution as SDKPluginCommandCenterItemContribution,
   PluginClientSlashCommandContribution as SDKPluginClientSlashCommandContribution,
+  PluginMessageSearchContribution as SDKPluginMessageSearchContribution,
   PluginComposerItemContribution,
   PluginNewWorkspaceItemContribution,
   PluginComposerPillContribution as SDKPluginComposerPillContribution,
@@ -43,6 +44,7 @@ type PluginThemeContribution = SDKPluginThemeContribution<PluginText>;
 type PluginCommandCenterItemContribution =
   | SDKPluginCommandCenterItemContribution<PluginText>
   | PluginCommandCenterActionItem;
+export type PluginMessageSearchContribution = SDKPluginMessageSearchContribution<PluginText>;
 type PluginClientSlashCommandContribution = SDKPluginClientSlashCommandContribution<PluginText>;
 type PluginComposerPillContribution = SDKPluginComposerPillContribution<PluginText>;
 type PluginComposerPillItemContribution = SDKPluginComposerPillItemContribution<PluginText>;
@@ -115,6 +117,8 @@ export interface EvaluatedPlugin {
   actions: PluginActionEntry[];
   keybindings: PluginKeybindingEntry[];
   commandCenterItems: PluginCommandCenterItemContribution[];
+  /** Absent when the plugin adds none. */
+  messageSearches?: PluginMessageSearchContribution[];
   clientSlashCommands: PluginClientSlashCommandContribution[];
   attachmentSources: PluginAttachmentSourceContribution[];
   themes: PluginThemeContribution[];

@@ -8,6 +8,9 @@ interface ViewportInput {
   highlightName: string;
 }
 
+/** Without the find widget, someone comes from outside the chat: they see what precedes. */
+const CONTEXT_ABOVE_PX = 96;
+
 function rowOf(range: Range): HTMLElement | null {
   return range.startContainer.parentElement?.closest<HTMLElement>("[data-history-row-id]") ?? null;
 }
@@ -90,7 +93,9 @@ export function createFindViewport({
               const widget = getRoot()?.querySelector<HTMLElement>(
                 '[data-chat-find-widget="true"]',
               );
-              const clearance = widget ? widget.getBoundingClientRect().height + 8 : 0;
+              const clearance = widget
+                ? widget.getBoundingClientRect().height + 8
+                : CONTEXT_ABOVE_PX;
               return selected.getBoundingClientRect().top - clearance;
             },
           });

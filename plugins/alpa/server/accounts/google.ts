@@ -3,10 +3,10 @@ import path from "node:path";
 import { execCommand } from "@getpaseo/plugin/server";
 import type { PluginHookContext } from "@getpaseo/plugin/server";
 import { fallbackAccount, KIND_PROVIDER } from "../../shared/accounts/names.js";
-import { GEMINI_SETUP, geminiHome, GOOGLE_TOKEN } from "./gemini-home.js";
+import { GOOGLE_TOKEN } from "./gemini-home.js";
+import { joinGoogleLogin, prepareAccount } from "./homes.js";
 import type { AlpaHost, HostLaunch } from "./host.js";
-import { GEMINI_DIR_FALLBACK_ENV } from "./logins.js";
-import { prepareHome } from "./shared-home.js";
+import { codexHome, GEMINI_DIR_FALLBACK_ENV } from "./logins.js";
 import { isDefaultAccount, type Account, type AccountStore, type Reading } from "./store.js";
 
 const STATUS_TIMEOUT_MS = 10_000;
@@ -45,6 +45,7 @@ export async function isGoogleSignedIn(
 ): Promise<boolean> {
   if (isDefaultAccount(account))
     return previous.state === "ready" || isAgySignedIn(context.host, context.env);
+  await joinGoogleLogin(context.store, account);
   const token = path.join(context.store.folder(account.id), GOOGLE_TOKEN);
   return stat(token).then(
     (file) => file.isFile(),
@@ -62,10 +63,11 @@ export async function followSignedInAccount(
 ): Promise<boolean> {
   const accounts = await store.standings("google");
   const fallback = fallbackAccount(accounts, "google");
-  const folder = fallback && !isDefaultAccount(fallback) ? store.folder(fallback.id) : undefined;
+  const account = fallback && !isDefaultAccount(fallback) ? fallback : null;
+  const folder = account ? store.folder(account.id) : undefined;
   if (env[GEMINI_DIR_FALLBACK_ENV] === folder) return false;
-  if (folder) {
-    await prepareHome(GEMINI_SETUP, geminiHome(env), folder);
+  if (account) {
+    await prepareAccount(store, account, { env, codexHome: async () => codexHome(env) });
     env[GEMINI_DIR_FALLBACK_ENV] = folder;
   } else {
     delete env[GEMINI_DIR_FALLBACK_ENV];

@@ -93,6 +93,21 @@ describe("collapseTurns", () => {
     expect([...expanded.nestedItemIds]).toEqual(["acknowledgment", "call"]);
   });
 
+  it("keeps the images an agent shows in sight of a folded turn", () => {
+    const { source: _source, ...card } = pluginReply("shown") as Extract<
+      StreamItem,
+      { kind: "plugin" }
+    >;
+    const images = { ...card, pluginId: "alpa", itemKind: "images" };
+    const result = collapse([user("prompt"), shell("call"), images, shell("next"), reply("final")]);
+    expect(result.tail.map(({ id }) => id)).toEqual([
+      "prompt",
+      "turn-summary:prompt",
+      images.id,
+      "final",
+    ]);
+  });
+
   it("folds intermediate plugin replies even without tool calls", () => {
     const result = collapse([user("prompt"), pluginReply("intermediate"), pluginReply("final")]);
     expect(ids(result.tail)).toEqual(["prompt", "turn-summary:prompt", "math/final/0"]);

@@ -1,13 +1,28 @@
-import { useTranslation } from "@getpaseo/plugin/client";
+import { useRpc, useTranslation } from "@getpaseo/plugin/client";
 import type { PluginTimelineItemProps } from "@getpaseo/plugin/client";
-import { Text, View } from "react-native";
-import type { RowAccount, SwitchRow } from "../../shared/accounts/contracts.js";
+import { useToast } from "@getpaseo/plugin/client/ui";
+import { useCallback } from "react";
+import { Pressable, Text, View } from "react-native";
+import { stopWaiting, type RowAccount, type SwitchRow } from "../../shared/accounts/contracts.js";
 import { accountName, shortTime, windowName } from "./format.js";
 import { messages } from "./messages.js";
 import { useStyles } from "./styles.js";
 
+const CAUSES = {
+  network: "causeNetwork",
+  busy: "causeBusy",
+  server: "causeServer",
+  process: "causeProcess",
+} as const;
+const ENDED = { resumed: "endResumed", stopped: "endStopped", over: "endOver" } as const;
+
 /** The line that says where the conversation went, from where, and why. */
-export function SwitchRowView({ item, theme, timestamp }: PluginTimelineItemProps<SwitchRow>) {
+export function SwitchRowView({
+  item,
+  agentId,
+  theme,
+  timestamp,
+}: PluginTimelineItemProps<SwitchRow>) {
   const { t, locale } = useTranslation(messages);
   const styles = useStyles(theme);
   const row = item.data;
@@ -29,12 +44,25 @@ export function SwitchRowView({ item, theme, timestamp }: PluginTimelineItemProp
     });
   }
 
+  /** What stopped the turn, then what becomes of it. */
+  function waiting(): string {
+    const what =
+      row.event === "waiting" ? t("rowWaited", { from }) : t(CAUSES[row.cause ?? "server"]);
+    if (row.event === "gave_up") return `${what} ${t("rowGaveUp", { max: row.tries?.max ?? 0 })}`;
+    if (row.wait !== null && row.wait !== "open") return `${what} ${t(ENDED[row.wait])}`.trim();
+    if (row.event === "waiting") return t("rowWaiting", { from, time });
+    const { next = 1, max = 1 } = row.tries ?? {};
+    return `${what} ${t("rowRetrying", { time, next, max })}`;
+  }
+
   function sentence(): string {
     switch (row.event) {
       case "moved":
         return t("rowMoved", { from, to: name(row.to), reason: reason() });
       case "waiting":
-        return t("rowWaiting", { from, time });
+      case "retrying":
+      case "gave_up":
+        return waiting();
       case "blocked":
         return t("rowBlocked", { from, time });
       case "session_refused":
@@ -49,6 +77,25 @@ export function SwitchRowView({ item, theme, timestamp }: PluginTimelineItemProp
       <Text selectable style={styles.muted}>
         {sentence()}
       </Text>
+      {row.wait === "open" ? <StopWaiting agentId={agentId} theme={theme} /> : null}
     </View>
+  );
+}
+
+function StopWaiting({ agentId, theme }: Pick<PluginTimelineItemProps, "agentId" | "theme">) {
+  const { t } = useTranslation(messages);
+  const styles = useStyles(theme);
+  const stop = useRpc(stopWaiting);
+  const toast = useToast();
+  // The host rewrites the line, which then no longer offers this.
+  const press = useCallback(() => {
+    void stop({ agentId }).catch((error: unknown) =>
+      toast.error(error instanceof Error ? error.message : String(error)),
+    );
+  }, [agentId, stop, toast]);
+  return (
+    <Pressable accessibilityRole="button" onPress={press} hitSlop={8} style={styles.rowAction}>
+      <Text style={styles.rowActionText}>{t("stopWaiting")}</Text>
+    </Pressable>
   );
 }

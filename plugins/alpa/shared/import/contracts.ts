@@ -36,6 +36,9 @@ export const importMetadataSchema = z.object({
    * and given up for the history after that.
    */
   first: z.enum(["waiting", "failed", "done"]),
+  importedAt: z.number().optional(),
+  /** Whether something was pending in it, or it was pinned: `tidy` then never deletes it. */
+  open: z.boolean().optional(),
 });
 export type ImportMetadata = z.infer<typeof importMetadataSchema>;
 
@@ -61,19 +64,44 @@ export type FoundProject = z.infer<typeof projectSchema>;
 /** Something of a1pa with no equivalent here: named in the report, kept in the import's folder. */
 const leftSchema = z.object({
   id: z.string(),
-  kind: z.enum([
-    "account",
-    "room",
-    "goal",
-    "work_list",
-    "queue",
-    "ended_schedule",
-    "unread_schedule",
-  ]),
+  kind: z.enum(["account", "goal", "work_list", "queue", "ended_schedule", "unread_schedule"]),
   title: z.string(),
   detail: z.string().nullable(),
 });
 export type LeftOut = z.infer<typeof leftSchema>;
+
+const entrySchema = z.object({
+  kind: z.enum(["setup", "teardown", "script", "service"]),
+  name: z.string().nullable(),
+  command: z.string(),
+});
+export type ProjectEntry = z.infer<typeof entrySchema>;
+
+const missingSchema = z.object({
+  /** `command`: written for bash, in a way that Paseo's shell on this computer would not take. */
+  kind: z.enum(["command", "health", "preview", "setting", "unreadable"]),
+  detail: z.string(),
+});
+export type MissingPart = z.infer<typeof missingSchema>;
+
+/** The scripts a project declares to a1pa, and the `paseo.json` that would tell them to Paseo. */
+const fileSchema = z.object({
+  folder: z.string(),
+  name: z.string(),
+  /** `own`: the project has one already, which is never touched. */
+  state: z.enum(["new", "here", "changed", "own", "removed", "nothing"]),
+  entries: z.array(entrySchema),
+  missing: z.array(missingSchema),
+});
+export type FoundFile = z.infer<typeof fileSchema>;
+
+const roomSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  messages: z.number(),
+  state: z.enum(["new", "grown", "here", "continued", "removed"]),
+});
+export type FoundRoom = z.infer<typeof roomSchema>;
 
 const timerSchema = z.object({
   /** Its schedule here, null until it is imported. */
@@ -105,6 +133,8 @@ export type Run = z.infer<typeof runSchema>;
 const foundSchema = z.object({
   projects: z.array(projectSchema),
   timers: z.array(timerSchema),
+  files: z.array(fileSchema),
+  rooms: z.array(roomSchema),
   left: z.array(leftSchema),
   /** Where what has no equivalent is kept once imported. */
   keptIn: z.string(),
@@ -132,7 +162,11 @@ export const startImport = defineRpc({
    * The chats left out, by their a1pa id; what they launched stays out with them. Null goes on
    * with the import that was cut, as it was asked.
    */
-  input: z.object({ except: z.array(z.string()).nullable() }),
+  input: z.object({
+    except: z.array(z.string()).nullable(),
+    /** The projects, by folder, that get a `paseo.json`. */
+    files: z.array(z.string()).default([]),
+  }),
   output: z.object({}),
 });
 

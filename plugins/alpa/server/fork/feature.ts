@@ -2,6 +2,7 @@ import type { PluginCleanup } from "@getpaseo/plugin";
 import { defineAgentTool, type PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { copyFork } from "../../shared/fork/contracts.js";
+import { shareImages } from "../images/for-fork.js";
 import { forkHost } from "./host.js";
 import { excerptNotice, forkTask, forkTitle } from "./words.js";
 
@@ -15,7 +16,12 @@ const forkChat = defineAgentTool({
     task: z.string().trim().min(1).describe("What the fork does from here"),
   }),
   async execute({ title, task }, { agent }) {
-    const fork = await forkHost().delegate({ agentId: agent.id, title, task: forkTask(task) });
+    const fork = await forkHost().delegate({
+      agentId: agent.id,
+      title,
+      task: forkTask(task),
+      onFork: (forkId) => shareImages(agent.id, forkId),
+    });
     const context = fork.copied
       ? "It has this chat's whole context."
       : "This provider cannot copy its session, so it starts from an excerpt of this chat.";
@@ -35,7 +41,12 @@ export function contributeFork(server: PluginServerContext): PluginCleanup {
   server.handle(copyFork, async ({ agentId, through, locale }, { paseo }) => {
     const source = await paseo.agents.ref(agentId).refresh();
     const title = forkTitle(source?.agent.title ?? null, locale);
-    const fork = await forkHost().copy({ agentId, title, through });
+    const fork = await forkHost().copy({
+      agentId,
+      title,
+      through,
+      onFork: (forkId) => shareImages(agentId, forkId),
+    });
     return { fork, notice: fork ? null : excerptNotice(locale) };
   });
 

@@ -15,6 +15,7 @@ import {
 } from "../../shared/decisions/contracts.js";
 import { answerFits, answerWords, recommendedAnswer } from "../../shared/decisions/questions.js";
 import { isWrittenByUser, pluginMessageId } from "../message-origin.js";
+import { questionClosed } from "./blocking.js";
 import { enqueue, steer } from "./delivery.js";
 import {
   answersMessage,
@@ -139,6 +140,14 @@ export class DecisionsRuntime {
     if (!asked) return;
     asked.dismissed = true;
     await this.settle(paseo, agentId);
+    if (asked.question.blocks && !this.isAsking(agentId)) questionClosed(paseo, agentId);
+  }
+
+  /** Whether a question it waits for before it acts has no answer yet. */
+  isAsking(agentId: string): boolean {
+    return this.sets(agentId).some((set) =>
+      set.questions.some((asked) => asked.question.blocks && isOpen(asked)),
+    );
   }
 
   async acceptRecommended(

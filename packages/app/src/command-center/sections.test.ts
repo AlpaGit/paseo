@@ -4,11 +4,13 @@ import type { CommandCenterContribution, CommandCenterSublist } from "./contribu
 import type {
   CommandCenterArchivedAgentResult,
   CommandCenterFileResult,
+  CommandCenterMessageResult,
   CommandCenterResult,
   CommandCenterShowAllResult,
   CommandCenterWorkspaceResult,
 } from "./results";
 import { getCommandCenterListMetrics } from "./list-metrics";
+import { messageSourceId, type MessagePart } from "./message-source";
 import { projectCommandCenterRows } from "./results";
 import { buildCommandCenterSections } from "./sections";
 import type { CommandCenterTab } from "./tabs";
@@ -86,11 +88,39 @@ const archived = [workspace("billing", { title: "Billing cleanup", archived: tru
 
 /** A row as the search placed it. */
 function placed(result: CommandCenterResult): PlacedRow<CommandCenterResult> {
+  let source = result.kind === "archived-agent" ? "archived-agents" : "archived-workspaces";
+  if (result.kind === "message") source = messageSourceId(result.message.part);
   return {
     key: result.id,
     value: result,
-    source: result.kind === "archived-agent" ? "archived-agents" : "archived-workspaces",
+    source,
     placed: "now",
+  };
+}
+
+function found(id: string, part: MessagePart = "said"): CommandCenterMessageResult {
+  return {
+    kind: "message",
+    id,
+    title: "Chat",
+    message: {
+      kind: "message",
+      part,
+      serverId: "server",
+      agentId: "agent",
+      provider: "mock",
+      workspaceId: null,
+      title: "Chat",
+      project: null,
+      isArchived: false,
+      seq: 1,
+      time: 0,
+      author: "user",
+      excerpt: id,
+      epoch: "epoch",
+      target: { seq: 1, role: "user", text: "" },
+    },
+    run: () => undefined,
   };
 }
 
@@ -140,6 +170,8 @@ function listed(
     /** The archived workspaces Command Center took when the user opened it. */
     archivedPreview?: readonly CommandCenterWorkspaceResult[];
     archivedAgentsExpanded?: boolean;
+    /** The messages' title, and whether the row that searches the steps is on offer. */
+    messages?: { title: string; offersSteps: boolean };
     /** Workspace IDs this device visited on `server`, most recent first. */
     visitedIds?: readonly string[];
   } = {},
@@ -154,6 +186,10 @@ function listed(
     archived: (options.archived ?? (query ? archived : [])).map(placed),
     archivedPreview: options.archivedPreview ?? [],
     archivedAgentsExpanded: options.archivedAgentsExpanded ?? false,
+    messages: options.messages && {
+      title: options.messages.title,
+      steps: options.messages.offersSteps ? showAllRow("search-steps", "Search steps") : null,
+    },
     showAll: SHOW_ALL,
     showBackground: options.showBackground ?? false,
     currentWorkspaceId: "workspace:server:current",
@@ -167,6 +203,41 @@ function listed(
     row.kind === "section" ? `# ${row.title ?? ""}` : row.key,
   );
 }
+
+describe("messages", () => {
+  it("come below everything else, then the row that searches the steps, then the steps", () => {
+    const messages = { title: "Messages", offersSteps: true };
+    const rows = [workspace("billing", { archived: true }), found("m1"), found("m2")];
+    expect(listed("all", "zzz", { archived: rows, messages })).toEqual([
+      "# Archived",
+      "workspace:server:billing",
+      "# Messages",
+      "m1",
+      "m2",
+      "search-steps",
+    ]);
+    expect(
+      listed("all", "zzz", { archived: [...rows, found("s1", "steps")], messages }).slice(-3),
+    ).toEqual(["search-steps", "# ", "s1"]);
+  });
+
+  it("offer the steps when nothing was said, and not before the search is over", () => {
+    const title = "Messages";
+    expect(listed("all", "zzz", { archived: [], messages: { title, offersSteps: true } })).toEqual([
+      "# Messages",
+      "search-steps",
+    ]);
+    expect(
+      listed("all", "zzz", {
+        archived: [found("s1", "steps")],
+        messages: { title, offersSteps: true },
+      }),
+    ).toEqual(["# Messages", "search-steps", "# ", "s1"]);
+    expect(listed("all", "zzz", { archived: [], messages: { title, offersSteps: false } })).toEqual(
+      [],
+    );
+  });
+});
 
 describe("command center tabs", () => {
   it("All leads with the three most recent workspaces, then actions, before a query", () => {

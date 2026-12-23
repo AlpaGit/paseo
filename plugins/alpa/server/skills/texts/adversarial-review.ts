@@ -12,5 +12,5 @@ on its own: read its report, and start a fresh reviewer agent for it when that w
 
 When the reviewer's report comes back (a message that says it reviewed the work of your last turn), take each of its
 findings in turn: fix it, or contest it with the reason and the proof. Then say in one or two lines what was fixed and
-what was contested. That turn is not reviewed again.`,
+what was contested. That turn is reviewed again only when the user asked for several rounds.`,
 };

@@ -73,6 +73,7 @@ export const en = {
   about_quietWindows: "Nothing opens over your work during tests",
   about_windowsShell: "The traps of shells on Windows",
   about_parallelAgents: "Several agents on one project without collisions",
+  about_adversarialReview: "Say what to do of the review after each turn",
   about_decisions: "Your decisions as questions, never as a list",
   about_paseoHandoff: "Hand the task to another agent with a full brief",
   about_paseoAdvisor: "An outside opinion, asked without giving yours",

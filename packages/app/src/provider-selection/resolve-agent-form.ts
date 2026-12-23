@@ -209,6 +209,24 @@ export function resolveThinkingOptionId(args: {
 
 const normalizeSelectedModeId = normalizeSelectedModelId;
 
+/**
+ * The mode last used with a provider, unless its agents start in the mode that asks for nothing: a
+ * lower one is then picked for a conversation, and says nothing of the next.
+ */
+export function rememberedModeId(
+  modeId: string | undefined,
+  provider:
+    | {
+        defaultModeId?: string | null;
+        modes?: readonly { id: string; isUnattended?: boolean }[];
+      }
+    | undefined
+    | null,
+): string | undefined {
+  const starting = provider?.modes?.find((mode) => mode.id === provider.defaultModeId);
+  return starting?.isUnattended ? undefined : modeId;
+}
+
 function resolvePreferredModeId(input: {
   initialModeId?: string | null;
   preferredModeId?: string | null;
@@ -219,7 +237,9 @@ function resolvePreferredModeId(input: {
   const initialModeId = normalizeSelectedModeId(input.initialModeId);
   if (initialModeId) return initialModeId;
 
-  const preferredModeId = normalizeSelectedModeId(input.preferredModeId);
+  const preferredModeId = normalizeSelectedModeId(
+    rememberedModeId(input.preferredModeId ?? undefined, input.providerDef),
+  );
   if (preferredModeId) return preferredModeId;
 
   const defaultModeId = input.providerDef?.defaultModeId;
@@ -573,7 +593,8 @@ function applyProfile(state: AgentFormReducerState, action: ApplyProfileAction) 
   const normalizedModelId = resolveCanonicalModelId(action.providerModels, preferredModelId);
   const nextModelId = normalizedModelId || resolveDefaultModelId(action.providerModels);
   const availableModeIds = new Set(action.providerDef?.modes.map((mode) => mode.id) ?? []);
-  const preferredModeId = action.modeId || action.providerPrefs?.mode || "";
+  const preferredModeId =
+    action.modeId || rememberedModeId(action.providerPrefs?.mode, action.providerDef) || "";
   const defaultModeId = action.providerDef?.defaultModeId ?? "";
   let nextModeId = "";
   if (availableModeIds.has(preferredModeId)) {

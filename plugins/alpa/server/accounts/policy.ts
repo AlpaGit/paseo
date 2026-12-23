@@ -21,15 +21,22 @@ export interface Candidate {
   key: string | null;
   signedIn: boolean;
   manualOnly: boolean;
+  /** Its own threshold, in place of the 5-hour one. */
+  threshold?: number;
   limitedUntil: number | null;
   /** Null when nothing was ever read. */
   windows: readonly UsageWindow[] | null;
   readAt: number | null;
 }
 
-export function windowThreshold(window: UsageWindow, settings: SwitchingSettings): number {
+/** `own`: the account's threshold. Like the 5-hour one, it holds for a week with none of its own. */
+export function windowThreshold(
+  window: UsageWindow,
+  settings: SwitchingSettings,
+  own = settings.threshold,
+): number {
   const weekly = window.durationSeconds !== null && window.durationSeconds >= WEEK_SECONDS;
-  return weekly ? (settings.weekThreshold ?? settings.threshold) : settings.threshold;
+  return weekly ? (settings.weekThreshold ?? own) : own;
 }
 
 /** The windows that bind `model`: the account's own, and those of that model. Elapsed ones are empty. */
@@ -49,8 +56,8 @@ function atInstant(window: UsageWindow, now: number): UsageWindow {
   return elapsed ? { ...window, usedPct: 0, resetsAt: null } : window;
 }
 
-function windowRoom(window: UsageWindow, settings: SwitchingSettings): number {
-  const own = windowThreshold(window, settings);
+function windowRoom(window: UsageWindow, settings: SwitchingSettings, threshold?: number): number {
+  const own = windowThreshold(window, settings, threshold);
   const reserve = 100 - settings.threshold;
   if (window.usedPct <= own) return reserve + ((own - window.usedPct) / own) * settings.threshold;
   return Math.max(0, ((100 - window.usedPct) / (100 - own)) * reserve);
@@ -69,19 +76,20 @@ export function standing(
   model: string | null,
   settings: SwitchingSettings,
   now: number,
+  threshold?: number,
 ): Standing {
   const binding = bindingWindows(windows ?? [], model, now);
   let tightest: UsageWindow | null = null;
   let room = Number.POSITIVE_INFINITY;
   for (const window of binding) {
-    const left = windowRoom(window, settings);
+    const left = windowRoom(window, settings, threshold);
     if (left < room) [room, tightest] = [left, window];
   }
   if (!tightest) return { room: 100 - settings.threshold, window: null, overThreshold: false };
   return {
     room,
     window: tightest,
-    overThreshold: tightest.usedPct >= windowThreshold(tightest, settings),
+    overThreshold: tightest.usedPct >= windowThreshold(tightest, settings, threshold),
   };
 }
 
@@ -93,6 +101,13 @@ export interface PickInput {
   now: number;
   /** Accounts this interrupted turn already ran into a limit on. */
   tried?: ReadonlySet<string>;
+}
+
+function standingOf(
+  { windows, threshold }: Candidate,
+  { model, settings, now }: PickInput,
+): Standing {
+  return standing(windows, model, settings, now, threshold);
 }
 
 function eligible({ candidates, current, now, tried }: PickInput): Candidate[] {
@@ -115,7 +130,7 @@ function roomiest(
   let best: Candidate | null = null;
   let bestRoom = 0;
   for (const candidate of candidates) {
-    const state = standing(candidate.windows, input.model, input.settings, input.now);
+    const state = standingOf(candidate, input);
     if (state.room <= bestRoom || !accept(state, candidate)) continue;
     [best, bestRoom] = [candidate, state.room];
   }
@@ -129,7 +144,7 @@ export function pickAfterLimit(input: PickInput): Candidate | null {
 
 /** Where a chat goes before a limit, or null to stay: under every threshold, with clearly more room. */
 export function pickBeforeLimit(input: PickInput): Candidate | null {
-  const current = standing(input.current.windows, input.model, input.settings, input.now);
+  const current = standingOf(input.current, input);
   if (!current.overThreshold) return null;
   return roomiest(
     eligible(input),

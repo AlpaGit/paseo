@@ -1703,6 +1703,18 @@ it.each([
     },
   },
   {
+    scenario: "a network failure after part of a reply",
+    chunks: [
+      "\n\nJe commence ",
+      "\n⚠ There was a network issue connecting to the server, please try again.\n",
+    ],
+    stopReason: "end_turn",
+    expected: {
+      state: "failed",
+      error: { message: "There was a network issue connecting to the server, please try again." },
+    },
+  },
+  {
     scenario: "a refused request",
     chunks: ["\n⚠ INVALID_ARGUMENT (code 400): Corrupted thought signature.\n"],
     stopReason: "end_turn",

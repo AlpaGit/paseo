@@ -1,16 +1,30 @@
-// Starts our fork: its built daemon, serving the app to the browser, with a home of its own (never
-// ~/.paseo, which an installed Paseo uses). `ALPA_HOME` and `ALPA_PORT` change where; `--no-open`
-// leaves the browser alone. Ctrl+C stops it.
-import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+// Starts our fork: its built daemon, with a home of its own (never ~/.paseo, which an installed Paseo
+// uses), and its desktop window. Both go on alone once this ends. Started again, it shows the window
+// there is.
+//   --web      the app in the browser instead, with the daemon in this terminal: Ctrl+C stops it
+//   --no-open  with --web, leaves the browser alone
+//   --stop     closes the window and stops the daemon, so its agents too
+// `ALPA_HOME` and `ALPA_PORT` change where.
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const server = path.join(root, "packages/server");
 const home = path.resolve(process.env.ALPA_HOME ?? path.join(root, "../paseo-home"));
 const listen = `127.0.0.1:${process.env.ALPA_PORT ?? 6777}`;
 const url = `http://${listen}`;
+const has = (option) => process.argv.includes(option);
+const daemonEnv = {
+  ...process.env,
+  PASEO_HOME: home,
+  PASEO_LISTEN: listen,
+  PASEO_WEB_UI_ENABLED: "true",
+  PASEO_LOCAL_MODELS_DIR: path.join(home, "models"),
+};
+
 /** Whether the app would connect: the page is served a moment before connections are taken. */
 async function answers() {
   const socket = new WebSocket(`ws://${listen}/ws`);
@@ -23,8 +37,45 @@ async function answers() {
   socket.close();
   return event?.type === "open";
 }
-function open() {
-  if (process.argv.includes("--no-open")) return;
+async function untilItAnswers() {
+  for (let tries = 0; tries < 240; tries++) {
+    if (await answers()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  return false;
+}
+function needs(file, build) {
+  if (existsSync(file)) return;
+  console.error(`Not built yet: run ${build}.`);
+  process.exit(1);
+}
+
+function prepareHome() {
+  const file = path.join(home, "config.json");
+  const config = existsSync(file)
+    ? JSON.parse(readFileSync(file, "utf8"))
+    : {
+        version: 1,
+        // On, so that a phone reaches this computer from anywhere, once it is paired. A trial writes
+        // its own configuration first, with the relay off.
+        daemon: { listen, relay: { enabled: true } },
+        features: { webUi: { enabled: true } },
+      };
+  // Paseo gives agents its browser only once it is turned on. The user's own choice stays.
+  const { tools, browserTools } = config.daemon ?? {};
+  const undecided = tools?.groups?.browser === undefined && browserTools?.enabled === undefined;
+  if (undecided)
+    config.daemon = {
+      ...config.daemon,
+      tools: { ...tools, groups: { ...tools?.groups, browser: true } },
+    };
+  else if (existsSync(file)) return;
+  mkdirSync(home, { recursive: true });
+  writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`);
+}
+
+function openBrowser() {
+  if (has("--no-open")) return;
   const [command, ...args] =
     process.platform === "win32"
       ? ["cmd", "/c", "start", "", url]
@@ -32,41 +83,97 @@ function open() {
   spawn(command, args, { stdio: "ignore", detached: true, windowsHide: true }).unref();
 }
 
-if (await answers()) {
-  console.log(`Already running: ${url}`);
-  open();
-  process.exit(0);
-}
-if (!existsSync(path.join(server, "dist/server/web-ui/index.html"))) {
-  console.error("Not built yet: run `npm run build:server`, then `npm run build:daemon-web-ui`.");
-  process.exit(1);
-}
-if (!existsSync(path.join(home, "config.json"))) {
-  mkdirSync(home, { recursive: true });
-  const config = {
-    version: 1,
-    daemon: { listen, relay: { enabled: false } },
-    features: { webUi: { enabled: true } },
-  };
-  writeFileSync(path.join(home, "config.json"), `${JSON.stringify(config, null, 2)}\n`);
-}
-
-const daemon = spawn(process.execPath, ["dist/scripts/supervisor-entrypoint.js"], {
-  cwd: server,
-  stdio: "inherit",
-  env: {
+function electron(...options) {
+  const env = {
     ...process.env,
     PASEO_HOME: home,
-    PASEO_LISTEN: listen,
-    PASEO_WEB_UI_ENABLED: "true",
-    PASEO_LOCAL_MODELS_DIR: path.join(home, "models"),
-  },
-});
-for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => daemon.kill(signal));
-daemon.once("exit", (code) => process.exit(code ?? 0));
-for (let tries = 0; tries < 120 && !(await answers()); tries++)
-  await new Promise((resolve) => setTimeout(resolve, 500));
-if (await answers()) {
-  console.log(`Ready: ${url}`);
-  open();
+    PASEO_ELECTRON_USER_DATA_DIR: path.join(home, "desktop"),
+    PASEO_TEST_APP_NAME: "Paseo (fork)",
+    // Paseo's page for an unpackaged app. The window's own process answers this address.
+    EXPO_DEV_URL: "paseo://app",
+    // Our window has its own lock (`desktop/main.cjs`).
+    PASEO_DISABLE_SINGLE_INSTANCE_LOCK: "1",
+  };
+  // Set in a terminal of an installed Paseo, they would make this one a command line.
+  delete env.ELECTRON_RUN_AS_NODE;
+  delete env.PASEO_DESKTOP_CLI;
+  const binary = createRequire(import.meta.url)("electron");
+  return [binary, [path.join(root, "scripts/alpa/desktop"), ...options], { env, cwd: home }];
+}
+
+async function startDaemon() {
+  prepareHome();
+  const module = path.join(server, "dist/server/server/daemon-instance.js");
+  const { startDaemonInstance } = await import(pathToFileURL(module).href);
+  await startDaemonInstance({
+    home,
+    command: process.execPath,
+    args: [path.join(server, "dist/scripts/supervisor-entrypoint.js")],
+    env: daemonEnv,
+    mode: "deployment",
+    timeoutMs: 120_000,
+  });
+}
+
+function runDaemonHere() {
+  prepareHome();
+  const daemon = spawn(process.execPath, ["dist/scripts/supervisor-entrypoint.js"], {
+    cwd: server,
+    stdio: "inherit",
+    env: daemonEnv,
+  });
+  for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => daemon.kill(signal));
+  daemon.once("exit", (code) => process.exit(code ?? 0));
+}
+
+/** Asks the window to close, then waits until its process is gone. */
+async function closeWindow() {
+  // Electron keeps this file for as long as it runs. Only Windows names it so.
+  const lock = path.join(home, "desktop", "lockfile");
+  const windows = process.platform === "win32";
+  if (windows ? !existsSync(lock) : !existsSync(path.dirname(lock))) return;
+  const [command, args, options] = electron("--quit");
+  spawnSync(command, args, { ...options, stdio: "ignore" });
+  for (let tries = 0; tries < 100 && existsSync(lock); tries++)
+    await new Promise((resolve) => setTimeout(resolve, 100));
+}
+
+if (has("--stop")) {
+  await closeWindow();
+  const cli = path.join(root, "packages/cli/dist/index.js");
+  const stopped = spawnSync(process.execPath, [cli, "daemon", "stop", "--home", home], {
+    stdio: "inherit",
+  });
+  process.exit(stopped.status ?? 1);
+}
+
+needs(
+  path.join(server, "dist/server/web-ui/index.html"),
+  "`npm run build:server`, then `npm run build:daemon-web-ui`",
+);
+if (has("--web")) {
+  const running = await answers();
+  if (!running) runDaemonHere();
+  if (running || (await untilItAnswers())) {
+    console.log(`${running ? "Already running" : "Ready"}: ${url}`);
+    openBrowser();
+  }
+  if (running) process.exit(0);
+} else {
+  needs(
+    path.join(root, "packages/desktop/dist/renderer/index.html"),
+    "`node scripts/alpa/build-desktop.mjs`, or start with --web",
+  );
+  if (!(await answers())) {
+    console.log("Starting...");
+    await startDaemon();
+    if (!(await untilItAnswers())) {
+      console.error(`No answer from ${url}. Its log: ${path.join(home, "daemon.log")}`);
+      process.exit(1);
+    }
+  }
+  const [command, args, options] = electron();
+  spawn(command, args, { ...options, stdio: "ignore", detached: true }).unref();
+  console.log("Paseo is open. Closing its window leaves the agents at work.");
+  console.log('To stop everything: "Paseo (fork).cmd" --stop');
 }

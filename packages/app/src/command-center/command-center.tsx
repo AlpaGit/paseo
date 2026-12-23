@@ -41,9 +41,12 @@ import ChevronDown from "lucide-react-native/icons/chevron-down";
 import X from "lucide-react-native/icons/x";
 import Check from "lucide-react-native/icons/check";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
+import User from "lucide-react-native/icons/user";
+import Wrench from "lucide-react-native/icons/wrench";
 import { NoProjectFolderIcon } from "@/components/icons/no-project-folder-icon";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { resolveAgentLabel } from "@/agent-presentation";
+import { askForMessage } from "@/agent-stream/message-target";
 import {
   openArchivedWorkspace,
   toArchiveErrorMessage,
@@ -130,6 +133,7 @@ import {
   type CommandCenterFileResult,
   type CommandCenterListDirection,
   type CommandCenterListRow,
+  type CommandCenterMessageResult,
   type CommandCenterResult,
   type CommandCenterShowAllResult,
   type CommandCenterWorkspaceAgent,
@@ -141,7 +145,12 @@ import {
   type CommandCenterSectionsInput,
 } from "./sections";
 import { getCommandCenterIcon } from "./icon";
-import { useCommandCenterArchiveSearch, type CommandCenterArchiveSearch } from "./search";
+import type { FoundMessage } from "./message-source";
+import {
+  useCommandCenterArchiveSearch,
+  type ArchiveHit,
+  type CommandCenterArchiveSearch,
+} from "./search";
 import type { CommandCenterActionPresentation, CommandCenterSublist } from "./contributions";
 import { resolveCommandCenterSublist } from "./sublist";
 import {
@@ -491,6 +500,31 @@ function archivedAgentResult(
   };
 }
 
+/** The row for a message found in one of the chats. */
+function messageResult(
+  id: string,
+  message: FoundMessage,
+  fallbackTitle: string,
+): CommandCenterMessageResult {
+  const { serverId, agentId, workspaceId, epoch, target } = message;
+  return {
+    kind: "message",
+    id,
+    title: message.title || fallbackTitle,
+    message,
+    run: () => {
+      clearCommandCenterFocusRestoreElement();
+      askForMessage({ serverId, agentId, epoch, ...target });
+      navigateToAgent({
+        serverId,
+        agentId,
+        ...(workspaceId ? { workspaceId } : {}),
+        pin: message.isArchived,
+      });
+    },
+  };
+}
+
 function resolveEmptyText(input: {
   isArchivedTab: boolean;
   query: string;
@@ -776,17 +810,26 @@ function useArchivedRows(input: {
       return result;
     };
   }, [fallbackTitle]);
+  const [messageRows] = useState(() => new WeakMap<FoundMessage, CommandCenterMessageResult>());
   const landing = isArchivedListLanding(archive, archivedTab, query);
+  const { asked, snapshot } = archive;
   return useMemo(() => {
-    if (!archive.asked || landing) return NO_ROWS;
-    return archive.snapshot.rows.map<PlacedRow<CommandCenterResult>>((row) => ({
+    if (!asked || landing) return NO_ROWS;
+    const resultOf = (key: string, value: ArchiveHit): CommandCenterResult => {
+      if (value.kind === "archived-workspace") return workspaceResult(value);
+      if (value.kind !== "message") return agentResult(value);
+      let row = messageRows.get(value);
+      if (!row) {
+        row = messageResult(key, value, fallbackTitle);
+        messageRows.set(value, row);
+      }
+      return row;
+    };
+    return snapshot.rows.map<PlacedRow<CommandCenterResult>>((row) => ({
       ...row,
-      value:
-        row.value.kind === "archived-workspace"
-          ? workspaceResult(row.value)
-          : agentResult(row.value),
+      value: resultOf(row.key, row.value),
     }));
-  }, [agentResult, archive, landing, workspaceResult]);
+  }, [agentResult, asked, fallbackTitle, landing, messageRows, snapshot, workspaceResult]);
 }
 
 const NO_ROWS: readonly PlacedRow<CommandCenterResult>[] = [];
@@ -846,6 +889,36 @@ function useShowAllRows(): CommandCenterSectionsInput["showAll"] {
   );
 }
 
+/** The title over the messages already says what the running search says of itself. */
+function titleTellsMessageNote({ messages, snapshot }: CommandCenterArchiveSearch): boolean {
+  return messages.note !== null && snapshot.rows.some(({ value }) => value.kind === "message");
+}
+
+const SEARCH_STEPS_ICON = getCommandCenterIcon(Wrench);
+
+/** The messages' title, and the row under them that searches the agents' steps too. */
+function useMessageSection(
+  archive: CommandCenterArchiveSearch,
+  query: string,
+  searchSteps: () => void,
+): CommandCenterSectionsInput["messages"] {
+  const { title, note, stepsTitle, searchesSteps } = archive.messages;
+  const settled = searchesSteps || (archive.asked && !archive.snapshot.pending);
+  const hasQuery = query.trim() !== "";
+  return useMemo(() => {
+    if (stepsTitle === null) return null;
+    const steps: CommandCenterShowAllResult = {
+      kind: "show-all",
+      id: "search-steps",
+      title: stepsTitle,
+      icon: SEARCH_STEPS_ICON,
+      testId: "command-center-search-steps",
+      run: searchSteps,
+    };
+    return { title: note ?? title, steps: settled && hasQuery ? steps : null };
+  }, [hasQuery, note, searchSteps, settled, stepsTitle, title]);
+}
+
 function useCommandCenterState(
   listMetrics: CommandCenterListMetrics,
   listDirection: CommandCenterListDirection,
@@ -884,7 +957,11 @@ function useCommandCenterState(
   const listsWorkspaces = !activeSublist && (tab === "all" || tab === "workspaces");
   const isFileSublist = activeSublist?.kind === "workspace-files";
   const isArchivedTab = !activeSublist && tab === "archived";
-  const { search: archive, loadMore: loadMoreArchived } = useCommandCenterArchiveSearch({
+  const {
+    search: archive,
+    loadMore: loadMoreArchived,
+    searchSteps,
+  } = useCommandCenterArchiveSearch({
     open,
     interaction,
     workspace: activeWorkspace,
@@ -934,6 +1011,7 @@ function useCommandCenterState(
   );
   const archivedPreview = useArchivedPreviewRows(archive.preview, workspaceRows.archivedResult);
   const showAll = useShowAllRows();
+  const messages = useMessageSection(shownArchive, deferredQuery, searchSteps);
   const archivedRows = useArchivedRows({
     archive: shownArchive,
     archivedTab: isArchivedTab,
@@ -953,6 +1031,7 @@ function useCommandCenterState(
             archived: archivedRows,
             archivedPreview,
             archivedAgentsExpanded,
+            messages,
             showAll,
             showBackground,
             currentWorkspaceId,
@@ -979,6 +1058,7 @@ function useCommandCenterState(
       currentWorkspaceId,
       deferredQuery,
       files,
+      messages,
       open,
       rankWorkspaces,
       visitOrder,
@@ -1017,7 +1097,8 @@ function useCommandCenterState(
     workspacesLoading: listsWorkspaces && workspaceRows.loading,
   });
   const { loading, filesLoading, archivePending, showArchivedSkeleton } = status;
-  const searchingArchivedLabel = t("shell.commandCenter.searchingArchived");
+  const searchingArchivedLabel =
+    archive.messages.note ?? t("shell.commandCenter.searchingArchived");
   const emptyText = resolveEmptyText({
     isArchivedTab,
     query,
@@ -1075,7 +1156,10 @@ function useCommandCenterState(
     remoteSearchLoadingLabel: filesLoading
       ? t("shell.commandCenter.searchingFiles")
       : searchingArchivedLabel,
-    remoteSearchFooterText: archivePending && query.trim() ? searchingArchivedLabel : null,
+    remoteSearchFooterText:
+      archivePending && query.trim() && !titleTellsMessageNote(archive)
+        ? searchingArchivedLabel
+        : null,
     searchError: status.error,
     searchPending: loading || isDeferred,
     showArchivedSkeleton,
@@ -1127,6 +1211,8 @@ function PlainResultRow({ result, height, onSelect }: ResultRowProps) {
     accessibilityLabel = [result.title, result.subtitle].filter(Boolean).join(" ");
   } else if (result.kind === "archived-agent") {
     accessibilityLabel = result.title;
+  } else if (result.kind === "message") {
+    accessibilityLabel = [result.message.excerpt, result.title].join(" ");
   }
   const accessibilityState = useMemo(
     () => (isNative && choice ? { selected: choice.selected } : undefined),
@@ -1152,6 +1238,8 @@ function PlainResultRow({ result, height, onSelect }: ResultRowProps) {
     testID = `command-center-file-row-${result.filePath}`;
   } else if (result.kind === "archived-agent") {
     testID = `command-center-archived-agent-${result.agentId}`;
+  } else if (result.kind === "message") {
+    testID = `command-center-message-${result.message.agentId}-${result.message.seq}`;
   }
   return (
     <Pressable
@@ -1604,6 +1692,54 @@ function ArchivedAgentMain({ result }: { result: CommandCenterArchivedAgentResul
   );
 }
 
+const ThemedUser = getCommandCenterIcon(User);
+const ThemedWrench = getCommandCenterIcon(Wrench);
+
+function MessageResultIcon({ message }: { message: FoundMessage }) {
+  if (message.author === "user") return <ThemedUser size={16} />;
+  if (message.author === "step") return <ThemedWrench size={16} />;
+  return <ArchivedAgentIcon provider={message.provider} serverId={message.serverId} />;
+}
+
+/** What was said first: it is what the user looks for. Then where, and when. */
+function MessageResultContent({ title, message }: CommandCenterMessageResult) {
+  const ranges = useQueryHighlightRanges(message.excerpt, MESSAGE_RANGES);
+  const activityAt = useMemo(() => new Date(message.time), [message.time]);
+  const timeAgo = useTimeAgo(activityAt);
+  return (
+    <View style={styles.rowContent}>
+      <View style={[styles.rowMain, styles.rowMainMultiLine]}>
+        <View style={[styles.iconSlot, styles.iconSlotMultiLine]}>
+          <MessageResultIcon message={message} />
+        </View>
+        <View style={styles.textContent}>
+          <HighlightedText
+            text={message.excerpt}
+            ranges={ranges}
+            style={styles.title}
+            numberOfLines={1}
+          />
+          <View style={styles.subtitleLine}>
+            <Text
+              style={[styles.subtitle, styles.subtitleText]}
+              numberOfLines={1}
+              testID="command-center-message-subtitle"
+            >
+              {joinSubtitleParts([title, message.project])}
+            </Text>
+            <Text style={[styles.subtitle, styles.subtitleTime]} numberOfLines={1}>
+              {`\u00a0· ${timeAgo}`}
+            </Text>
+          </View>
+        </View>
+      </View>
+      {message.isArchived ? <ArchivedBadge /> : null}
+    </View>
+  );
+}
+
+const MESSAGE_RANGES = { message: true };
+
 function WorkspaceResultContent({
   result,
   backdrop,
@@ -1782,6 +1918,9 @@ function ResultContent({
         <ArchivedAgentMain result={result} />
       </View>
     );
+  }
+  if (result.kind === "message") {
+    return <MessageResultContent {...result} />;
   }
   if (result.kind === "show-all") {
     return <ShowAllResultContent result={result} />;

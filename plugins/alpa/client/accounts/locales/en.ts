@@ -43,8 +43,7 @@ export const en = {
   manualOnly: "Only when I choose it",
   manualOnlyHint: "Automatic switching never picks this account.",
   remove: "Remove",
-  removeHint:
-    "Deletes its login from this computer. Its conversations go on with this computer's login.",
+  removeHint: "Deletes its login from this computer. Its chats go on with another account.",
   removeConfirm: "Remove for good",
   removeAtWorkHint:
     "Chats at work on this account: {{count}}. Removing it cuts their turn. They then move to another login.",
@@ -89,8 +88,6 @@ export const en = {
   rowReasonLimit: "limit reached",
   rowReasonWindow: "{{percent}}% of the {{window}} window used, threshold {{threshold}}%",
   rowReasonReset: "a limit has reset",
-  rowWaiting:
-    "{{from}} is at its limit and no other account is free. Resumes by itself at {{time}}.",
   rowBlocked: "{{from}} is at its limit until {{time}}. Choose another account below to go on now.",
   rowNewSession:
     "{{to}} could not reopen this Codex session. A new one started there with a summary of the conversation.",
@@ -110,4 +107,24 @@ export const en = {
   rowSessionRefused:
     "{{from}} cannot continue this session. Go back to the previous account, or start a new conversation.",
   loginPagePasteHint: "Sign in, then paste here the code the page shows.",
+  rowWaiting:
+    "{{from}} is at its limit. It resumes by itself at {{time}}. Choosing another account below resumes it at once.",
+  rowWaited: "{{from}} was at its limit.",
+  causeNetwork: "Connection lost.",
+  causeBusy: "Servers overloaded.",
+  causeServer: "Server error.",
+  causeProcess: "The agent stopped.",
+  rowRetrying: "Next try at {{time}} ({{next}} of {{max}}).",
+  rowGaveUp: "{{max}} tries led nowhere. Write a message to go on.",
+  endResumed: "Resumed automatically.",
+  endStopped: "Resume cancelled.",
+  endOver: "",
+  stopWaiting: "Cancel resume",
+  prefer: "New conversations",
+  preferHint: "They start on this account unless you pick another one.",
+  preferAction: "Use",
+  removeSharedHint:
+    "a1pa keeps this account and its login. Its conversations here move to another account.",
+  signInSharedHint:
+    "This account shares its login with a1pa. Changing it here changes it there too.",
 };

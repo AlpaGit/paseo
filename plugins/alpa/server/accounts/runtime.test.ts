@@ -6,6 +6,8 @@ import type { PluginHookContext, PluginHookPayload } from "@getpaseo/plugin/serv
 import { ACCOUNT_KEY, type SwitchRow } from "../../shared/accounts/contracts.js";
 import type { HostUsage } from "./host.js";
 import { accountKind } from "../../shared/accounts/names.js";
+import { MAX_TRIES } from "./failures.js";
+import { whenTurnTaken, type TurnToResume } from "./for-switch.js";
 import { GEMINI_DIR_ENV } from "./logins.js";
 import { AccountsRuntime } from "./runtime.js";
 import { AccountStore } from "./store.js";
@@ -93,12 +95,15 @@ async function scenario(options: {
       if (!offline) throw new Error(message, { cause: error });
     },
   });
-  /** Paseo takes no message, or takes it and its answer is lost. */
-  let offline: "refused" | "answer lost" | null = null;
+  /** Paseo takes no message, or takes it and its answer is lost; `quiet` only expects errors. */
+  let offline: "refused" | "answer lost" | "quiet" | null = null;
   const taken = new Set<string>();
 
   const sent: string[] = [];
   const rows: SwitchRow[] = [];
+  const rowIds: string[] = [];
+  /** What the chat's last turn holds. */
+  const turn: object[] = [];
   const switches: Record<string, unknown>[] = [];
   const providers: Record<string, unknown> = {};
   const launches: Record<string, string>[] = [];
@@ -152,14 +157,23 @@ async function scenario(options: {
         agent.status = "idle";
         runtime.turnStarted(agent.id);
       }
-      if (offline) throw new Error("timed out");
+      if (offline === "answer lost") throw new Error("timed out");
     },
     async switchProvider(target: { provider: string }) {
       switches.push(target);
       agent.provider = target.provider;
       runtime.turnStarted(agent.id);
     },
-    timeline: { append: async (item: { data: SwitchRow }) => void rows.push(item.data) },
+    archivedAt: null,
+    timeline: {
+      // The same id again rewrites the line where it stands.
+      async append({ id, data }: { id: string; data: SwitchRow }) {
+        const at = rowIds.indexOf(id);
+        if (at < 0) rowIds.push(id);
+        rows[at < 0 ? rows.length : at] = data;
+      },
+      refetch: async () => ({ entries: turn.map((item) => ({ item })) }),
+    },
   };
   const paseo = {
     agents: { ref: () => handle },
@@ -180,6 +194,13 @@ async function scenario(options: {
     runtime,
     sent,
     rows,
+    turn,
+    resumeTurns: (turns: readonly (Omit<TurnToResume, "agentId"> & { agentId?: string })[]) =>
+      runtime.resumeTurns(
+        paseo,
+        turns.map((handed) => Object.assign({ agentId: agent.id }, handed)),
+      ),
+    stopsWaiting: () => runtime.stopWaiting(agent.id),
     switches,
     providers,
     usage: options.usage,
@@ -251,15 +272,19 @@ test("a limit moves the chat to the account with the most room and resumes the t
   expect(chat.rows).toMatchObject([{ event: "moved", reason: "limit", to: { name: "c" } }]);
 });
 
-test("nothing moves while automatic switching is off, and the line says what to do", async () => {
+test("while automatic switching is off, the chat waits for its own account and stays there", async () => {
   const chat = await scenario({
     auto: false,
     usage: { claude: { usedPct: 100 }, "claude-b": { usedPct: 10 } },
   });
   await chat.turnEnds(LIMIT);
-  expect(chat.account()).toBe("claude");
   expect(chat.sent).toEqual([]);
-  expect(chat.rows).toMatchObject([{ event: "blocked", until: START + 3 * HOUR }]);
+  const until = START + 3 * HOUR + 60_000;
+  expect(chat.rows).toMatchObject([{ event: "waiting", until, wait: "open" }]);
+  chat.usage.claude = { usedPct: 0 };
+  await vi.advanceTimersByTimeAsync(3 * HOUR + 120_000);
+  await vi.waitFor(() => expect(chat.sent).toHaveLength(1));
+  expect(chat.account()).toBe("claude");
 });
 
 test("accounts that all refuse are each tried once, then the chat waits for the first reset", async () => {
@@ -551,4 +576,199 @@ test("showing a chat never starts Google's CLI; asking for the numbers does", as
   expect(await used({ kind: "google" })).toBe(10);
   expect(await used({ kind: "google", asked: true })).toBe(40);
   expect((await chat.runtime.views({ kind: "claude", asked: true })).accounts).toHaveLength(1);
+});
+
+const CUT: Outcome = {
+  kind: "failed",
+  error: { message: "There was a network issue connecting to the server, please try again." },
+};
+const LONGEST_WAIT = 20 * 60_000;
+
+/** A Google chat with switching off: what follows depends on neither. */
+const google = () =>
+  scenario({ provider: "antigravity", auto: false, usage: { google: { usedPct: 5 } } });
+
+async function resumes(chat: Awaited<ReturnType<typeof scenario>>, times: number) {
+  await vi.advanceTimersByTimeAsync(LONGEST_WAIT);
+  await vi.waitFor(() => expect(chat.sent).toHaveLength(times));
+  await vi.waitFor(() => expect(chat.rows.at(-1)?.wait).toBe("resumed"));
+}
+
+test("a turn a passing failure cut goes on by itself, later each time, until it answers", async () => {
+  const chat = await google();
+  await chat.turnEnds(CUT);
+  expect(chat.sent).toEqual([]);
+  expect(chat.rows).toMatchObject([
+    { event: "retrying", cause: "network", wait: "open", tries: { next: 1 } },
+  ]);
+  const first = chat.rows[0]!.until! - Date.now();
+  await resumes(chat, 1);
+  expect([...chat.taken][0]).toMatch(/^alpa-accounts-/);
+
+  await chat.turnEnds(CUT);
+  expect(chat.rows.at(-1)).toMatchObject({ wait: "open", tries: { next: 2 } });
+  expect(chat.rows.at(-1)!.until! - Date.now()).toBe(first * 2);
+  await resumes(chat, 2);
+
+  await chat.turnEnds();
+  expect(await chat.store.waits()).toEqual({});
+  await chat.turnEnds(CUT);
+  expect(chat.rows.at(-1)).toMatchObject({ tries: { next: 1 } });
+});
+
+test("a turn that worked for long before the failure starts the count again", async () => {
+  const chat = await google();
+  await chat.turnEnds(CUT);
+  await resumes(chat, 1);
+  vi.setSystemTime(Date.now() + HOUR);
+  await chat.turnEnds(CUT);
+  expect(chat.rows.at(-1)).toMatchObject({ tries: { next: 1 } });
+});
+
+test("it gives up after a bounded number of tries, and says so", async () => {
+  const chat = await google();
+  for (let tries = 1; tries <= MAX_TRIES; tries++) {
+    await chat.turnEnds(CUT);
+    await resumes(chat, tries);
+  }
+  await chat.turnEnds(CUT);
+  expect(chat.rows.at(-1)).toMatchObject({ event: "gave_up", wait: null });
+  await vi.advanceTimersByTimeAsync(HOUR);
+  expect(chat.sent).toHaveLength(MAX_TRIES);
+});
+
+test("a refusal is never asked again", async () => {
+  const chat = await google();
+  const message = "PERMISSION_DENIED (code 403): The caller does not have permission";
+  await chat.turnEnds({ kind: "failed", error: { message } });
+  await vi.advanceTimersByTimeAsync(HOUR);
+  expect(chat.sent).toEqual([]);
+  expect(chat.rows).toEqual([]);
+});
+
+test("what the user writes takes the place of the next try", async () => {
+  const chat = await google();
+  await chat.turnEnds(CUT);
+  chat.userWrites();
+  await vi.waitFor(() => expect(chat.rows.at(-1)?.wait).toBe("over"));
+  await vi.advanceTimersByTimeAsync(HOUR);
+  expect(chat.sent).toEqual([]);
+});
+
+test("the next try is stopped from the chat, and by a turn the user stops", async () => {
+  const chat = await google();
+  await chat.turnEnds(CUT);
+  expect(await chat.stopsWaiting()).toBe(true);
+  expect(chat.rows.at(-1)?.wait).toBe("stopped");
+  expect(await chat.stopsWaiting()).toBe(false);
+
+  await chat.turnEnds(CUT);
+  await resumes(chat, 1);
+  await chat.turnEnds({ kind: "canceled", reason: "Interrupted" });
+  await vi.advanceTimersByTimeAsync(HOUR);
+  expect(chat.sent).toHaveLength(1);
+  expect(await chat.store.waits()).toEqual({});
+});
+
+test("a next try outlives the daemon", async () => {
+  const chat = await google();
+  await chat.turnEnds(CUT);
+  chat.runtime.dispose();
+  const next = await scenario({
+    provider: "antigravity",
+    auto: false,
+    usage: { google: { usedPct: 5 } },
+    restarted: { metadata: chat.agent.metadata },
+  });
+  await vi.advanceTimersByTimeAsync(LONGEST_WAIT);
+  await vi.waitFor(() => expect(next.sent).toHaveLength(1));
+});
+
+test("an agent that died before it did anything is given the message again", async () => {
+  const chat = await google();
+  chat.turn.push({ type: "user_message", text: "Refactor the parser", clientMessageId: "m" });
+  await chat.turnEnds({ kind: "failed", error: { message: "ACP process exited (1)" } });
+  await resumes(chat, 1);
+  expect(chat.sent[0]).toContain("Refactor the parser");
+
+  chat.turn.push({ type: "tool_call" });
+  await chat.turnEnds({ kind: "failed", error: { message: "ACP process exited (1)" } });
+  await resumes(chat, 2);
+  expect(chat.sent[1]).not.toContain("Refactor the parser");
+});
+
+const HANDED: Omit<TurnToResume, "agentId"> = {
+  key: "move-1-01a2",
+  why: "cut",
+  until: null,
+  text: "You are in Paseo now. Go on.",
+};
+
+test("a turn of a1pa's is resumed once, then what was queued behind it is told to follow", async () => {
+  const chat = await google();
+  const told: string[] = [];
+  let ready = false;
+  const stop = whenTurnTaken(async ({ key }) => {
+    expect(chat.sent).toEqual([HANDED.text]);
+    told.push(key);
+    if (!ready) throw new Error("not yet");
+  });
+  chat.setOffline("quiet");
+  await chat.resumeTurns([HANDED]);
+  expect(await chat.runtime.turnsWaiting()).toEqual(["chat"]);
+  await vi.advanceTimersByTimeAsync(1);
+  await vi.waitFor(() => expect(told).toHaveLength(1));
+  expect([...chat.taken]).toEqual(["alpa-switch-move-1-01a2"]);
+  expect(await chat.runtime.turnsWaiting()).toEqual([]);
+  ready = true;
+  await vi.advanceTimersByTimeAsync(2 * 60_000);
+  await vi.waitFor(async () => expect(await chat.store.waits()).toEqual({}));
+  expect(told).toHaveLength(2);
+  await chat.turnEnds();
+
+  // The move, cut, is begun again.
+  await chat.resumeTurns([HANDED]);
+  await vi.advanceTimersByTimeAsync(HOUR);
+  expect(chat.sent).toHaveLength(1);
+  stop();
+});
+
+test("one that a1pa kept waiting for a limit says so, and goes on when it ends", async () => {
+  const chat = await google();
+  await chat.resumeTurns([{ ...HANDED, why: "limit", until: START + 2 * HOUR }]);
+  expect(chat.rows.at(-1)).toMatchObject({
+    event: "waiting",
+    wait: "open",
+    until: START + 2 * HOUR,
+  });
+  await vi.advanceTimersByTimeAsync(HOUR);
+  expect(chat.sent).toEqual([]);
+  await vi.advanceTimersByTimeAsync(HOUR + 1_000);
+  await vi.waitFor(() => expect(chat.sent).toHaveLength(1));
+});
+
+test("what the user writes first takes the resume's place, and the queue still follows", async () => {
+  const chat = await google();
+  const told: string[] = [];
+  const stop = whenTurnTaken(async ({ key }) => void told.push(key));
+  await chat.resumeTurns([{ ...HANDED, until: START + HOUR }]);
+  chat.userWrites();
+  await vi.waitFor(async () => expect(await chat.runtime.turnsWaiting()).toEqual([]));
+  await vi.advanceTimersByTimeAsync(2 * HOUR);
+  await vi.waitFor(() => expect(told).toEqual([HANDED.key]));
+  expect(chat.sent).toEqual([]);
+  stop();
+});
+
+test("many turns of a1pa's start one after the other", async () => {
+  const chat = await google();
+  const turns = Array.from({ length: 30 }, (_, index) => `chat-${index}`);
+  await chat.runtime.dropTurns();
+  await chat.resumeTurns(turns.map((key) => Object.assign({}, HANDED, { key, agentId: key })));
+  const starts = Object.values(await chat.store.waits()).map(({ until }) => until);
+  expect(new Set(starts).size).toBe(30);
+  expect(Math.max(...starts) - Math.min(...starts)).toBe(29 * 5_000);
+  // Going back to a1pa, which has them.
+  await chat.runtime.dropTurns();
+  expect(await chat.runtime.turnsWaiting()).toEqual([]);
 });

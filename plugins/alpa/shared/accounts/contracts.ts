@@ -4,7 +4,7 @@ import { z } from "zod";
 export const accountKindSchema = z.enum(["claude", "codex", "google"]);
 export type AccountKind = z.infer<typeof accountKindSchema>;
 
-/** Agent metadata: the account the chat runs on. Absent means the CLI's own login. */
+/** Agent metadata: the account the chat runs on. Absent on a chat that never opened. */
 export const ACCOUNT_KEY = "alpa.account";
 /** Agent metadata: the agent's own id, which a composer item is not told. */
 export const AGENT_KEY = "alpa.agent";
@@ -31,6 +31,10 @@ export const accountViewSchema = z.object({
   /** Null until the user names it; the UI then shows the email. */
   name: z.string().nullable(),
   isDefault: z.boolean(),
+  /** New chats start on it. */
+  isPreferred: z.boolean(),
+  /** a1pa's own: one login, in a1pa's folder. */
+  isShared: z.boolean(),
   email: z.string().nullable(),
   plan: z.string().nullable(),
   state: accountStateSchema,
@@ -76,6 +80,7 @@ export const updateAccount = defineRpc({
     id: z.string(),
     name: z.string().trim().min(1).max(40).optional(),
     manualOnly: z.boolean().optional(),
+    preferred: z.literal(true).optional(),
   }),
   output: z.object({}),
 });
@@ -165,15 +170,51 @@ const rowAccountSchema = z.object({
 });
 export type RowAccount = z.infer<typeof rowAccountSchema>;
 
+/** Why a turn that failed goes on by itself later. */
+export const failureCauseSchema = z.enum(["network", "busy", "server", "process"]);
+export type FailureCause = z.infer<typeof failureCauseSchema>;
+
+/** `over`: something else took its place, a message of the user's for one. */
+export const waitStateSchema = z.enum(["open", "resumed", "stopped", "over"]);
+export type WaitState = z.infer<typeof waitStateSchema>;
+
+export const stopWaiting = defineRpc({
+  name: "accounts.wait.stop",
+  input: z.object({ agentId: z.string() }),
+  /** False when the chat had already gone on. */
+  output: z.object({ stopped: z.boolean() }),
+});
+
 /** The line in the chat. The app words it, so it follows the reader's language. */
 export const switchRowSchema = z.object({
-  event: z.enum(["moved", "waiting", "blocked", "new_session", "session_refused"]),
-  reason: z.enum(["manual", "limit", "threshold", "reset", "removed", "removed_at_work"]),
+  event: z.enum([
+    "moved",
+    "waiting",
+    "blocked",
+    "new_session",
+    "session_refused",
+    "retrying",
+    "gave_up",
+  ]),
+  reason: z.enum([
+    "manual",
+    "limit",
+    "threshold",
+    "reset",
+    "removed",
+    "removed_at_work",
+    "failure",
+  ]),
   from: rowAccountSchema,
   to: rowAccountSchema.nullable(),
   window: usageWindowSchema.nullable(),
   threshold: z.number().nullable(),
   /** When a wait ends or a limit resets. */
   until: z.number().nullable(),
+  /** Where a wait stands; null for a line that waits for nothing. */
+  wait: waitStateSchema.nullable().default(null),
+  cause: failureCauseSchema.nullable().default(null),
+  /** Which try comes next, out of how many. */
+  tries: z.object({ next: z.number(), max: z.number() }).nullable().default(null),
 });
 export type SwitchRow = z.infer<typeof switchRowSchema>;

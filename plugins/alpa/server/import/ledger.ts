@@ -4,7 +4,12 @@ import { z } from "zod";
 
 const eventSchema = z.discriminatedUnion("t", [
   /** An import began, without the chats the user left out. */
-  z.object({ t: z.literal("start"), except: z.array(z.string()) }),
+  z.object({
+    t: z.literal("start"),
+    except: z.array(z.string()),
+    /** The projects that asked for their `paseo.json`. */
+    files: z.array(z.string()).default([]),
+  }),
   z.object({ t: z.literal("end") }),
   z.object({ t: z.literal("workspace"), id: z.string() }),
   z.object({ t: z.literal("project"), id: z.string() }),
@@ -26,6 +31,18 @@ const eventSchema = z.discriminatedUnion("t", [
   /** A schedule about to be made, under a mark of its own. */
   z.object({ t: z.literal("scheduling"), key: z.string(), mark: z.string() }),
   z.object({ t: z.literal("schedule"), key: z.string(), id: z.string() }),
+  /** A `paseo.json` about to be written in a project, and what it holds. */
+  z.object({ t: z.literal("file"), folder: z.string(), hash: z.string() }),
+  /** A room: told once before its log is in place, then once it is there, `whole`. */
+  z.object({
+    t: z.literal("room"),
+    id: z.string(),
+    pages: z.number(),
+    /** Where its log ends then, and where it ended before. */
+    size: z.number(),
+    before: z.number(),
+    whole: z.boolean(),
+  }),
   /** An import taken back: what went. The rest was gone on with here, and stays. */
   z.object({
     t: z.literal("forget"),
@@ -33,9 +50,15 @@ const eventSchema = z.discriminatedUnion("t", [
     workspaces: z.array(z.string()),
     projects: z.array(z.string()),
     schedules: z.array(z.string()),
+    files: z.array(z.string()).default([]),
+    rooms: z.array(z.string()).default([]),
   }),
 ]);
-type LedgerEvent = z.infer<typeof eventSchema>;
+type LedgerEvent = z.input<typeof eventSchema>;
+export type KnownRoom = Pick<
+  Extract<LedgerEvent, { t: "room" }>,
+  "pages" | "size" | "before" | "whole"
+>;
 
 function whenMissing<T>(value: T): (error: NodeJS.ErrnoException) => T {
   return (error) => {
@@ -71,8 +94,11 @@ export class Ledger {
   private readonly marks = new Map<string, string>();
   readonly workspaces = new Set<string>();
   readonly projects = new Set<string>();
-  /** The import that did not reach its end: what it leaves out. */
-  unfinished: string[] | null = null;
+  /** The projects given a `paseo.json`, and what it held. */
+  readonly files = new Map<string, string>();
+  readonly rooms = new Map<string, KnownRoom>();
+  /** The import that did not reach its end, as it was asked. */
+  unfinished: { except: string[]; files: string[] } | null = null;
 
   private constructor(private readonly file: string) {}
 
@@ -117,6 +143,10 @@ export class Ledger {
     return [...this.chats].filter(([, { removed }]) => !removed).map(([id]) => id);
   }
 
+  room(id: string): KnownRoom | undefined {
+    return this.rooms.get(id);
+  }
+
   schedule(key: string): string | undefined {
     return this.timers.get(key);
   }
@@ -149,7 +179,7 @@ export class Ledger {
   private apply(event: LedgerEvent): void {
     switch (event.t) {
       case "start":
-        this.unfinished = event.except;
+        this.unfinished = { except: event.except, files: event.files ?? [] };
         return;
       case "end":
         this.unfinished = null;
@@ -160,6 +190,34 @@ export class Ledger {
       case "project":
         this.projects.add(event.id);
         return;
+      case "writing":
+      case "chat":
+      case "removed":
+        this.applyToChat(event);
+        return;
+      case "scheduling":
+        this.marks.set(event.key, event.mark);
+        return;
+      case "schedule":
+        this.timers.set(event.key, event.id);
+        return;
+      case "forget":
+        this.forget(event);
+        return;
+      case "file":
+        this.files.set(event.folder, event.hash);
+        return;
+      case "room": {
+        const { pages, size, before } = event;
+        // Told anew before what a1pa added is there, it is still here.
+        const whole = event.whole || this.rooms.get(event.id)?.whole === true;
+        this.rooms.set(event.id, { pages, size, before, whole });
+      }
+    }
+  }
+
+  private applyToChat(event: Extract<LedgerEvent, { t: "writing" | "chat" | "removed" }>): void {
+    switch (event.t) {
       case "writing": {
         const { pages, seq, row } = event;
         const chat = this.chats.get(event.id) ?? {
@@ -191,21 +249,19 @@ export class Ledger {
         if (known) known.removed = true;
         return;
       }
-      case "scheduling":
-        this.marks.set(event.key, event.mark);
-        return;
-      case "schedule":
-        this.timers.set(event.key, event.id);
-        return;
-      case "forget":
-        for (const id of event.chats) this.chats.delete(id);
-        for (const id of event.workspaces) this.workspaces.delete(id);
-        for (const id of event.projects) this.projects.delete(id);
-        for (const key of event.schedules) {
-          this.timers.delete(key);
-          this.marks.delete(key);
-        }
-        this.unfinished = null;
     }
+  }
+
+  private forget(event: Extract<LedgerEvent, { t: "forget" }>): void {
+    for (const id of event.chats) this.chats.delete(id);
+    for (const id of event.workspaces) this.workspaces.delete(id);
+    for (const id of event.projects) this.projects.delete(id);
+    for (const key of event.schedules) {
+      this.timers.delete(key);
+      this.marks.delete(key);
+    }
+    for (const folder of event.files ?? []) this.files.delete(folder);
+    for (const id of event.rooms ?? []) this.rooms.delete(id);
+    this.unfinished = null;
   }
 }

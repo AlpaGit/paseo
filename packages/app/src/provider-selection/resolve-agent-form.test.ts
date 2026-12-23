@@ -160,6 +160,28 @@ describe("remembered model availability", () => {
   });
 });
 
+describe("remembered mode", () => {
+  const resolve = (definition: AgentProviderDefinition) =>
+    resolveFormState(
+      undefined,
+      { provider: "codex", providerPreferences: { codex: { mode: "auto" } } },
+      CODEX_MODELS,
+      INITIAL_USER_MODIFIED,
+      makeState().form,
+      makeProviderMap(definition),
+    ).modeId;
+
+  it("starts the next conversation in it, except where agents start with full access", () => {
+    expect(resolve({ ...TEST_CODEX_DEFINITION, defaultModeId: "full-access" })).toBe("auto");
+    const modes = TEST_CODEX_DEFINITION.modes.map((mode) =>
+      mode.id === "full-access" ? { ...mode, isUnattended: true } : mode,
+    );
+    expect(resolve({ ...TEST_CODEX_DEFINITION, modes, defaultModeId: "full-access" })).toBe(
+      "full-access",
+    );
+  });
+});
+
 describe("model aliases", () => {
   it("canonicalizes a retired preferred model and restores thinking from its alias key", () => {
     const resolved = resolveFormState(

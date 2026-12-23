@@ -116,7 +116,13 @@ function summaryRow(
 }
 
 function staysVisibleWhenCollapsed(item: StreamItem): boolean {
-  return isTurnTrigger(item) || item.kind === "compaction" || item.kind === "provider_switch";
+  return (
+    isTurnTrigger(item) ||
+    item.kind === "compaction" ||
+    item.kind === "provider_switch" ||
+    // Our fork: images an agent shows are for the user, not steps of its work. See FORK.md.
+    (item.kind === "plugin" && item.pluginId === "alpa" && item.itemKind === "images")
+  );
 }
 
 function canHostSummary(item: StreamItem): boolean {

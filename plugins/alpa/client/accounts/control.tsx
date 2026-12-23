@@ -62,7 +62,7 @@ export function createAccountControl(openSettings: () => void) {
             const name = accountName(account, t("defaultName"));
             toast.show(t(applied === "after_turn" ? "afterTurn" : "movedNow", { name }));
           } else {
-            await composer.setMetadata({ [ACCOUNT_KEY]: account.isDefault ? null : account.id });
+            await composer.setMetadata({ [ACCOUNT_KEY]: account.id });
           }
         } catch (error) {
           toast.error(error instanceof Error ? error.message : String(error));

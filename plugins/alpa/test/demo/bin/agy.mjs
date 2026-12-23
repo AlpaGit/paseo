@@ -69,6 +69,14 @@ function serve() {
   const update = (sessionId, sessionUpdate, rest) =>
     send({ method: "session/update", params: { sessionId, update: { sessionUpdate, ...rest } } });
   const file = (sessionId) => path.join(app, "conversations", `${sessionId}.db`);
+  /** "panne" in a message: the network is gone for this chat until `reseau.txt` says "ok". */
+  const isCut = (sessionId, prompt) => {
+    const mark = `${file(sessionId)}.cut`;
+    if (prompt.some((block) => /panne/.test(block.text ?? ""))) writeFileSync(mark, "");
+    const network = path.join(process.env.ALPA_DEMO, "reseau.txt");
+    const back = existsSync(network) && readFileSync(network, "utf8").trim() === "ok";
+    return existsSync(mark) && !back;
+  };
   const select = (id, name, category, options) => ({
     id,
     name,
@@ -129,6 +137,11 @@ function serve() {
     const count = readFileSync(file(sessionId), "utf8").split('"role":"user"').length - 1;
     const full =
       configOptions[0].currentValue.startsWith("gemini") && usageOf(login)?.fiveHours >= 100;
+    if (isCut(sessionId, params.prompt)) {
+      const text = "\n⚠ There was a network issue connecting to the server, please try again.\n";
+      update(sessionId, "agent_message_chunk", { content: { type: "text", text } });
+      return send({ id, result: { stopReason: "end_turn" } });
+    }
     const text = full
       ? "\n⚠ You have exhausted your capacity on this model. Your quota will reset after 1h24m0s.\n"
       : `Je tourne sur le compte Google « ${login} ». Session ${sessionId.slice(0, 8)}, message ${count} de cette session.`;

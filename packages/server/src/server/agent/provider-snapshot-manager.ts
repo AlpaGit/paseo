@@ -69,6 +69,11 @@ import {
 import type { ProviderRegistration } from "@getpaseo/plugin/server/provider";
 import { PluginAgentClientRegistry } from "./plugin-provider.js";
 import { convertLegacyClaudeUltracode, resolveAdapter } from "./option-controls.js";
+import {
+  onDefaultModeChange,
+  requestedModeId,
+  startingModeId,
+} from "../plugins/builtin/alpa-access.js";
 import { ProviderInstallations } from "./provider-installation/provider-installations.js";
 import {
   ProviderRefreshSchedule,
@@ -343,6 +348,8 @@ export class ProviderSnapshotManager {
   private readonly catalogCache: ProviderCatalogCache | null;
   private readonly refreshSchedule: ProviderRefreshSchedule | null;
 
+  private readonly stopFollowingDefaultMode: () => void;
+
   constructor(options: ProviderSnapshotManagerOptions) {
     this.logger = options.logger;
     this.statWorkspaceDirectory = options.statWorkspaceDirectory ?? stat;
@@ -368,6 +375,9 @@ export class ProviderSnapshotManager {
     this.generation = this.createGeneration(
       this.buildRegistry(this.runtimeSettings, this.providerOverrides),
       this.providerOverrides,
+    );
+    this.stopFollowingDefaultMode = onDefaultModeChange(() =>
+      this.publishTargets(this.targets.keys()),
     );
     this.providerClients = {
       ...this.extraClients,
@@ -958,7 +968,7 @@ export class ProviderSnapshotManager {
     const parent = input.parent ? this.resolveParent(input.parent) : null;
     return definition.resolveCreateConfig({
       provider: input.provider,
-      requestedMode: input.requestedMode,
+      requestedMode: requestedModeId(input.requestedMode, entry.modes, parent),
       providerOptions: input.providerOptions,
       parent,
       unattended: input.unattended || parent?.isUnattended === true,
@@ -1124,6 +1134,7 @@ export class ProviderSnapshotManager {
 
   private stop(): void {
     this.destroyed = true;
+    this.stopFollowingDefaultMode();
     this.refreshSchedule?.dispose();
     this.installations.close();
     for (const state of this.generation.providerStates.values()) state.discoveryLimit.clearQueue();
@@ -1306,10 +1317,14 @@ export class ProviderSnapshotManager {
   /** The record a snapshot publishes: the provider's result with the current shown models. */
   private publishedRecord(record: ProviderSnapshotRecord): ProviderSnapshotRecord {
     const shownModels = this.generation.shownModels.get(record.entry.provider);
-    if (isDeepStrictEqual(record.entry.shownModels, shownModels)) return record;
+    const defaultModeId = startingModeId(record.entry);
+    const isCurrent = ({ entry }: ProviderSnapshotRecord) =>
+      isDeepStrictEqual(entry.shownModels, shownModels) && entry.defaultModeId === defaultModeId;
+    if (isCurrent(record)) return record;
     const cached = this.shownModelRecords.get(record);
-    if (cached && isDeepStrictEqual(cached.entry.shownModels, shownModels)) return cached;
-    const { shownModels: _previous, ...entry } = record.entry;
+    if (cached && isCurrent(cached)) return cached;
+    const { shownModels: _previous, ...rest } = record.entry;
+    const entry = defaultModeId === undefined ? rest : { ...rest, defaultModeId };
     const published = identifyEntry(
       shownModels ? { ...entry, shownModels: [...shownModels] } : entry,
     );

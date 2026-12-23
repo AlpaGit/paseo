@@ -386,6 +386,8 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
   addCommandCenterItem(
     contribution: PluginCommandCenterItemContribution<PluginText> | PluginCommandCenterActionItem,
   ): PluginCleanup;
+  /** Adds the messages it finds to Command Center, under Command Center's own results. */
+  addMessageSearch(contribution: PluginMessageSearchContribution<PluginText>): PluginCleanup;
   addSlashCommand(contribution: PluginClientSlashCommandContribution<PluginText>): PluginCleanup;
   addHeaderButton(
     contribution: PluginHeaderButtonContribution<PluginText>,
@@ -649,6 +651,52 @@ export type PluginCommandCenterItemContribution<Text extends PluginText = string
       context: "agent";
       onSelect(context: PluginAgentCommandContext): void | Promise<void>;
     });
+
+/** A message found in one of the host's chats. Selecting it opens the chat there. */
+export interface PluginFoundMessage {
+  agentId: string;
+  provider: string;
+  workspaceId: string | null;
+  /** The chat's title. */
+  title: string | null;
+  project: string | null;
+  isArchived: boolean;
+  /** Tells apart the messages of one chat. */
+  seq: number;
+  /** Milliseconds since the Unix epoch. */
+  time: number;
+  author: "user" | "assistant" | "step";
+  /** One line around the words found. */
+  excerpt: string;
+  /** The timeline `target.seq` belongs to. */
+  epoch: string;
+  /** The user or assistant message to show, and the text to mark in it, which may be empty. */
+  target: { seq: number; role: "user" | "assistant"; text: string };
+}
+
+export interface PluginMessageSearchObserver {
+  /**
+   * Every message found so far, the best first. `note` says why more can come, in a few words;
+   * without it the search is over.
+   */
+  found(messages: readonly PluginFoundMessage[], note?: string): void;
+  failed(error: Error): void;
+}
+
+export interface PluginMessageSearchContribution<Text extends PluginText = string> {
+  id: string;
+  /** The title over the messages found. */
+  title: Text;
+  /** Shown until the first answer. */
+  searchingTitle: Text;
+  /** The row that searches the agents' steps too. */
+  stepsTitle: Text;
+  /** Runs once typing pauses. The cleanup runs when the user types on. */
+  search(
+    request: { query: string; steps: boolean },
+    observer: PluginMessageSearchObserver,
+  ): PluginCleanup;
+}
 
 interface PluginClientSlashCommandBase<Text extends PluginText = string> {
   name: string;

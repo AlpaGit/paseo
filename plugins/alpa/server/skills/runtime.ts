@@ -5,6 +5,7 @@ import {
   type PluginSessionOpenRequest,
 } from "@getpaseo/plugin/server";
 import { z } from "zod";
+import { REVIEW_KEY } from "../../shared/review/contracts.js";
 import {
   CHAT_KEY,
   chatChoicesSchema,
@@ -130,6 +131,7 @@ export class SkillsRuntime {
       windows: this.options.windows,
       asks: place.asks,
       delegates: place.delegates,
+      reviewed: place.agent?.metadata[REVIEW_KEY] === true,
       leads:
         place.delegates && modeOf("orchestrator") === "auto" && (await leads(paseo, place.agent)),
       cutover: await cutover(paseo, project?.development === true, chat, place.agent),

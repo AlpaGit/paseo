@@ -18,8 +18,6 @@ export function LeftOut({ left, keptIn }: { left: readonly Left[]; keptIn: strin
     switch (kind) {
       case "account":
         return t("leftAccount", { detail: detail ?? "" });
-      case "room":
-        return t("leftRoom", { count: Number(detail ?? 0) });
       case "goal":
         return t("leftGoal", { detail: detail ?? "" });
       case "queue":

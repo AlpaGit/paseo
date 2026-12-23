@@ -167,9 +167,6 @@ export function describeProjects(
 /** What a1pa holds that has no place here. */
 export function listLeftOut(header: Header, plan: Plan): LeftOut[] {
   const left: LeftOut[] = [];
-  for (const room of plan.rooms) {
-    left.push({ id: room.id, kind: "room", title: room.title, detail: String(room.pages ?? 0) });
-  }
   for (const { chat } of plan.chats) {
     if (chat.goal) {
       left.push({ id: chat.id, kind: "goal", title: chat.title, detail: chat.goal.text });

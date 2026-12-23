@@ -8,7 +8,8 @@ import { readPage } from "./page.js";
 import { parseQuery } from "./query.js";
 import { quoted } from "./quote.js";
 import { minute } from "./render.js";
-import { HistorySearch, READ_TOOL, SEARCH_TOOL, type Hit } from "./search.js";
+import { READ_TOOL, SEARCH_TOOL, type HistoryIndex } from "./history-index.js";
+import { searchHistory, type Hit } from "./search.js";
 import { conversationAddress, HistoryError, HistoryStore } from "./store.js";
 
 type Paseo = AgentToolContext["paseo"];
@@ -18,18 +19,6 @@ async function describeAgent(paseo: Paseo, agentId: string): Promise<string> {
   const agent = (await paseo.agents.ref(agentId).refresh())?.agent;
   const title = JSON.stringify(agent?.title ?? "Untitled");
   return agent?.archivedAt ? `${title}, archived` : title;
-}
-
-async function withStore<Result>(
-  home: string,
-  task: (store: HistoryStore) => Result | Promise<Result>,
-): Promise<Result> {
-  const store = HistoryStore.open(home);
-  try {
-    return await task(store);
-  } finally {
-    store.close();
-  }
 }
 
 async function hitList(paseo: Paseo, hits: readonly Hit[]): Promise<string> {
@@ -46,8 +35,7 @@ async function hitList(paseo: Paseo, hits: readonly Hit[]): Promise<string> {
   return lines.join("\n");
 }
 
-export function historyTools(home: string): AgentToolDefinition[] {
-  const search = new HistorySearch(home);
+export function historyTools(home: string, index: HistoryIndex): AgentToolDefinition[] {
   return [
     defineAgentTool({
       name: READ_TOOL,
@@ -63,7 +51,7 @@ export function historyTools(home: string): AgentToolDefinition[] {
         offset: z.number().int().min(0).optional().describe("Character of `from` to go on at."),
       }),
       execute: ({ agentId, ...request }, { agent, paseo }) =>
-        withStore(home, async (store) => {
+        HistoryStore.with(home, async (store) => {
           const conversation = store.find(agentId ?? agent.id);
           const page = readPage(store, conversation, request);
           const title = await describeAgent(paseo, conversation.agentId);
@@ -89,12 +77,12 @@ export function historyTools(home: string): AgentToolDefinition[] {
         cursor: z.number().int().min(1).optional().describe("Goes on from an earlier search."),
       }),
       execute: ({ query, agentId, cursor }, { paseo, signal }) =>
-        withStore(home, async (store) => {
+        HistoryStore.with(home, async (store) => {
           const parsed = parseQuery(query);
           if (!parsed) throw new HistoryError("The query needs at least one word.");
           const root = agentId === undefined ? null : store.find(agentId);
           const within = root && (root.subagentId === null ? store.family(root.agentId) : [root]);
-          const result = await search.search(store, {
+          const result = await searchHistory(index, store, {
             query: parsed,
             ...(within ? { within } : {}),
             ...(cursor === undefined ? {} : { cursor }),

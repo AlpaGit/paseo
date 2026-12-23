@@ -78,6 +78,7 @@ export const fr: Record<keyof typeof en, string> = {
   about_quietWindows: "Rien ne s'ouvre par-dessus votre travail pendant les tests",
   about_windowsShell: "Les pièges des shells sous Windows",
   about_parallelAgents: "Plusieurs agents sur un projet sans se gêner",
+  about_adversarialReview: "Que faire de la relecture après chaque tour",
   about_decisions: "Vos décisions en questions, jamais en liste",
   about_paseoHandoff: "Passer la tâche à un autre agent, avec tout ce qu'il faut savoir",
   about_paseoAdvisor: "Un avis extérieur, demandé sans donner le sien",

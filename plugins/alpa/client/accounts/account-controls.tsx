@@ -27,6 +27,7 @@ export function AccountControls({
     (manualOnly: boolean) => run(() => update({ id, manualOnly })),
     [id, run, update],
   );
+  const prefer = useCallback(() => run(() => update({ id, preferred: true })), [id, run, update]);
   return (
     <>
       <RenameAccount account={account} />
@@ -37,7 +38,15 @@ export function AccountControls({
         value={account.manualOnly}
         onValueChange={setManualOnly}
       />
-      {account.isDefault ? null : <RemoveAccount id={id} />}
+      {account.isPreferred ? null : (
+        <SettingsAction
+          label={t("prefer")}
+          hint={t("preferHint")}
+          actionLabel={t("preferAction")}
+          onPress={prefer}
+        />
+      )}
+      {account.isDefault ? null : <RemoveAccount id={id} isShared={account.isShared} />}
     </>
   );
 }
@@ -98,7 +107,7 @@ function SignInActions({
       <>
         <SettingsAction
           label={t("signInCode")}
-          hint={t("signInCodeHint")}
+          hint={t(account.isShared ? "signInSharedHint" : "signInCodeHint")}
           actionLabel={t("signIn")}
           onPress={byCode}
         />
@@ -115,14 +124,14 @@ function SignInActions({
   return (
     <SettingsAction
       label={t(signedIn ? "signInAgain" : "signInClaude")}
-      hint={signedIn ? t("signInAgainHint") : undefined}
+      hint={signedIn ? t(account.isShared ? "signInSharedHint" : "signInAgainHint") : undefined}
       actionLabel={t("signIn")}
       onPress={byCode}
     />
   );
 }
 
-function RemoveAccount({ id }: { id: string }) {
+function RemoveAccount({ id, isShared }: { id: string; isShared: boolean }) {
   const { t } = useTranslation(messages);
   const remove = useRpc(removeAccount);
   const run = useAccountChange();
@@ -133,11 +142,12 @@ function RemoveAccount({ id }: { id: string }) {
     if (!confirming) return setConfirming(true);
     run(async () => setWorking((await remove({ id, cutTurns: working > 0 })).working));
   }, [confirming, id, remove, run, working]);
+  const hint = t(isShared ? "removeSharedHint" : "removeHint");
   const confirm = t(working > 0 ? "removeAtWorkConfirm" : "removeConfirm");
   return (
     <SettingsAction
       label={t("removeAccount")}
-      hint={working > 0 ? t("removeAtWorkHint", { count: working }) : t("removeHint")}
+      hint={working > 0 ? t("removeAtWorkHint", { count: working }) : hint}
       actionLabel={confirming ? confirm : t("remove")}
       onPress={press}
     />

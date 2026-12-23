@@ -12,6 +12,7 @@ import {
   type CommandCenterShowAllResult,
   type CommandCenterWorkspaceResult,
 } from "./results";
+import { messageSourceId } from "./message-source";
 import type { CommandCenterTab } from "./tabs";
 import type { WorkspaceRanker, WorkspaceVisitOrder } from "./workspace-search";
 
@@ -59,6 +60,12 @@ export interface CommandCenterSectionsInput {
   archivedPreview: readonly CommandCenterWorkspaceResult[];
   /** The user asked for every archived agent, not only the latest few. */
   archivedAgentsExpanded: boolean;
+  /** The messages found, which are placed with `archived`. Null when no plugin finds any. */
+  messages?: {
+    title: string;
+    /** Searches the agents' steps too. Ends the messages. Null while they are still coming. */
+    steps: CommandCenterShowAllResult | null;
+  } | null;
   /** The rows that show the rest of the archive. */
   showAll: {
     /** Opens Archived. Ends the archived preview. */
@@ -152,7 +159,7 @@ function archivedAgentsRun(
 }
 
 /**
- * Placed archived rows as sections, below every local one. Consecutive rows from one source are
+ * Placed archived rows and messages as sections, below every local one. Consecutive rows from one source are
  * one section, so a late row never lands inside an earlier run. A kind's first run takes its own
  * title and a later run the "more" title. Outside Archived, archived workspaces are titled
  * Archived; on Archived, they are titled only below archived agents, so agents landing after
@@ -174,7 +181,10 @@ function archivedSections(input: CommandCenterSectionsInput): CommandCenterResul
     seen.add(run.source);
     let title: string | undefined;
     let results = run.results;
-    if (run.results[0].kind === "archived-agent") {
+    if (run.results[0].kind === "message") {
+      // The row that asked for the agents' steps stands above them.
+      title = run.source === messageSourceId("said") ? input.messages?.title : undefined;
+    } else if (run.results[0].kind === "archived-agent") {
       title = first ? titles.archivedAgents : titles.moreArchivedAgents;
       if (first && archivedTab) results = archivedAgentsRun(results, input);
       agentsAbove = true;
@@ -193,7 +203,25 @@ function archivedSections(input: CommandCenterSectionsInput): CommandCenterResul
       results,
     };
   });
-  return sections;
+  const steps = input.messages?.steps;
+  if (!steps) return sections;
+  const lastSaid = runs.map((run) => run.source).lastIndexOf(messageSourceId("said"));
+  if (lastSaid !== -1) {
+    return sections.map((section, index) =>
+      index === lastSaid ? { ...section, results: [...section.results, steps] } : section,
+    );
+  }
+  const firstStep = runs.findIndex((run) => run.source === messageSourceId("steps"));
+  return [
+    ...sections,
+    {
+      id: "messages",
+      band: REMOTE_SECTION_BAND,
+      rank: firstStep === -1 ? runs.length : firstStep - 0.5,
+      title: input.messages?.title,
+      results: [steps],
+    },
+  ];
 }
 
 function filesSection(

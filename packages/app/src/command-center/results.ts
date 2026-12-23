@@ -7,6 +7,7 @@ import {
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import type { CommandCenterContribution, CommandCenterIcon } from "./contributions";
 import type { CommandCenterListMetrics } from "./list-metrics";
+import type { FoundMessage } from "./message-source";
 
 /** Sections pinned above every contribution section. */
 export const LEADING_SECTION_BAND = -1;
@@ -127,6 +128,17 @@ export interface CommandCenterArchivedAgentResult {
   run(): void;
 }
 
+/** A message found in one of the chats. */
+export interface CommandCenterMessageResult {
+  kind: "message";
+  id: string;
+  /** The chat's title. */
+  title: string;
+  message: FoundMessage;
+  /** Opens the chat on the message. */
+  run(): void;
+}
+
 export interface CommandCenterContributionResult {
   kind: "contribution";
   id: string;
@@ -150,6 +162,7 @@ export type CommandCenterResult =
   | CommandCenterWorkspaceResult
   | CommandCenterFileResult
   | CommandCenterArchivedAgentResult
+  | CommandCenterMessageResult
   | CommandCenterContributionResult
   | CommandCenterShowAllResult;
 
@@ -301,7 +314,7 @@ function contributionSearchFields(
 /** How many lines of text the row draws, which decides its height. */
 function resultLineCount(result: CommandCenterResult): 1 | 2 | 3 {
   if (result.kind === "workspace") return result.matchedAgent ? 3 : 2;
-  if (result.kind === "archived-agent") return 2;
+  if (result.kind === "archived-agent" || result.kind === "message") return 2;
   if (result.kind === "file" || result.kind === "show-all") return 1;
   const presentation = result.contribution.presentation;
   return presentation.kind === "action" && presentation.subtitle ? 2 : 1;

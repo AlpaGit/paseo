@@ -124,7 +124,7 @@ test("the user picks among roots, by project, each with what it brings and where
   ]);
 });
 
-test("what has no place here is listed: rooms, goals, ended tasks", () => {
+test("what has no place here is listed: goals, ended tasks", () => {
   const source = header([
     { id: "room", title: "Project", room: {} },
     { id: "a", goal: { text: "All green" } },
@@ -132,7 +132,6 @@ test("what has no place here is listed: rooms, goals, ended tasks", () => {
   const plan = planImport(source, new Map());
   expect(plan.chats.map(({ chat }) => chat.id)).toEqual(["a"]);
   expect(listLeftOut(source, plan)).toEqual([
-    { id: "room", kind: "room", title: "Project", detail: "5" },
     { id: "a", kind: "goal", title: "Chat", detail: "All green" },
     { id: "s", kind: "ended_schedule", title: "Old", detail: null },
   ]);

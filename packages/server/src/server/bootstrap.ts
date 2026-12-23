@@ -272,8 +272,10 @@ import {
   TunnelManager,
 } from "./tunnels/index.js";
 import { exposeForkHost } from "./plugins/builtin/alpa-fork.js";
+import { exposeGoalHost } from "./plugins/builtin/alpa-goal.js";
 import { exposeAlpaHost, startAlpa } from "./plugins/builtin/alpa-host.js";
 import { exposeImportHost } from "./plugins/builtin/alpa-import.js";
+import { exposeTidyHost } from "./plugins/builtin/alpa-tidy.js";
 import { BuiltinPluginLoader } from "./plugins/builtin/index.js";
 import { ManagedPluginSources } from "./plugins/managed-source.js";
 import { ProjectIconStore } from "../utils/project-custom-icon.js";
@@ -800,6 +802,7 @@ async function assemblePaseoDaemon({
     resolveScope: (target) => providerSnapshotManager.resolveTargetUsageScope(target),
     resolveReports: (scopes, options) => pluginRuntime.resolveTargetUsageReports(scopes, options),
     fetchReports: (reportIds) => pluginRuntime.listUsageReports({ reportIds, forceRefresh: true }),
+    invoke: (...request) => pluginRuntime.invokePluginRpc(...request),
   });
 
   const serverId = getOrCreateServerId(config.paseoHome, { logger });
@@ -1736,6 +1739,7 @@ async function assemblePaseoDaemon({
   });
 
   agentManager.setAwaitedAgents(agentSubscriptions);
+  exposeGoalHost(agentManager);
   exposeForkHost({ agentManager, agentStorage, agentSubscriptions, createAgent, logger });
   exposeImportHost({
     agentManager,
@@ -1748,6 +1752,15 @@ async function assemblePaseoDaemon({
     getClient: (provider) =>
       providerSnapshotManager.getAgentManagerProviderState().clients[provider],
     logger,
+  });
+  exposeTidyHost({
+    agentManager,
+    agentStorage,
+    workspaceRegistry,
+    scheduleService,
+    database,
+    getClient: (provider) =>
+      providerSnapshotManager.getAgentManagerProviderState().clients[provider],
   });
   agentManager.setAgentDetachedCallback(async (agentId) => {
     await agentSubscriptions

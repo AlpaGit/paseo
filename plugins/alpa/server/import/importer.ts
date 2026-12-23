@@ -15,10 +15,13 @@ import {
   type Run,
 } from "../../shared/import/contracts.js";
 import type { Account } from "../accounts/store.js";
+import { clearHistory, giveSpaceBack } from "../tidy/database.js";
+import type { Database } from "../tidy/host.js";
 import { A1paMissingError, A1paOutdatedError, type ExportRequest } from "./a1pa.js";
 import { listUnmatchedAccounts, matchAccounts } from "./account-match.js";
 import { chatConfig, type ProviderEntry } from "./catalog.js";
 import { readMessages, type Header } from "./format.js";
+import type { ImportedRooms } from "../rooms/for-import.js";
 import type { AgentRecord, ImportHost } from "./host.js";
 import { IMAGE_FOLDER, ImageCopies } from "./images.js";
 import { Ledger, type KnownChat } from "./ledger.js";
@@ -32,6 +35,8 @@ import {
   type Plan,
   type PlannedChat,
 } from "./plan.js";
+import { findProjectFiles, removeProjectFiles, writeProjectFiles } from "./project-files.js";
+import { describeRooms, importRoom, removeRooms } from "./rooms.js";
 import { findSessions, indexSessions, type CliHomes, type SessionIndex } from "./sessions.js";
 import { HistoryWriter, type Entry } from "./timeline.js";
 import { ARCHIVED_CHAT, OPEN_CHAT } from "./tool-calls.js";
@@ -61,8 +66,23 @@ interface ImporterDeps {
   /** Paseo's own folder. */
   home: string;
   cliHomes: CliHomes;
+  /** `paseo.db`; none where the daemon does not lend it. */
+  database?(): Database | null;
+  /** Rooms of this plugin's own; none where it does not run. */
+  rooms?(): ImportedRooms | null;
   now(): number;
 }
+
+/** What an import is asked to bring. */
+export interface ImportRequest {
+  /** The chats left out, by their a1pa id. */
+  except: readonly string[];
+  /** The projects that get a `paseo.json`. */
+  files?: readonly string[];
+}
+
+/** The key of the project these agents are in, for its room. */
+type ProjectKeyOf = (agentIds: readonly string[]) => Promise<string | null>;
 
 interface Found {
   header: Header;
@@ -99,6 +119,16 @@ export class Importer {
     );
   }
 
+  get isBusy(): boolean {
+    return this.run.phase !== "idle";
+  }
+
+  /** Deleted here since: a later import leaves it out. */
+  async forgetDeleted(id: string): Promise<void> {
+    const ledger = await this.ledger;
+    if (ledger.chat(id)) await ledger.add({ t: "removed", id });
+  }
+
   follow(listener: (run: Run) => void): () => void {
     this.listeners.add(listener);
     listener(this.run);
@@ -114,6 +144,7 @@ export class Importer {
       const ledger = await this.ledger;
       const continued = await this.continued(ledger);
       const timers = planTimers(header, plan, catalog, homedir());
+      const ownRooms = this.deps.rooms?.();
       return {
         state: "found",
         found: {
@@ -127,6 +158,8 @@ export class Importer {
             ),
             ...listLeftOut(header, plan),
           ],
+          files: await findProjectFiles(header, ledger),
+          rooms: ownRooms ? await describeRooms(plan.rooms, ledger, ownRooms) : [],
           keptIn: path.join(this.directory, "kept"),
           imported: ledger.chatIds().length,
         },
@@ -141,20 +174,27 @@ export class Importer {
   }
 
   /** Starts an import, or goes on with one that was cut. */
-  async start(except: readonly string[], catalog: Catalog): Promise<void> {
+  async start(
+    { except, files = [] }: ImportRequest,
+    catalog: Catalog,
+    projectKeyOf: ProjectKeyOf = async () => null,
+  ): Promise<void> {
     this.begin("running", async (signal) => {
       const ledger = await this.ledger;
-      await ledger.add({ t: "start", except: [...except] });
-      await this.importAll(ledger, new Set(except), catalog, signal);
+      await ledger.add({ t: "start", except: [...except], files: [...files] });
+      await this.importAll(ledger, new Set(except), { catalog, projectKeyOf, signal });
+      if (signal.aborted) return;
+      await writeProjectFiles(files, ledger);
       // Stopped by the user, it is still to finish; what is here stays.
-      if (!signal.aborted) await ledger.add({ t: "end" });
+      await ledger.add({ t: "end" });
     });
   }
 
-  /** Goes on with an import that was cut, without the chats it left out. */
-  async goOn(catalog: Catalog): Promise<void> {
+  /** Goes on with an import that was cut, as it was asked. */
+  async goOn(catalog: Catalog, projectKeyOf?: ProjectKeyOf): Promise<void> {
     const { unfinished } = await this.ledger;
-    if (unfinished && this.run.phase === "idle") await this.start(unfinished, catalog);
+    if (unfinished && this.run.phase === "idle")
+      await this.start(unfinished, catalog, projectKeyOf);
   }
 
   async stop(): Promise<void> {
@@ -231,9 +271,9 @@ export class Importer {
   private async importAll(
     ledger: Ledger,
     except: ReadonlySet<string>,
-    catalog: Catalog,
-    signal: AbortSignal,
+    context: { catalog: Catalog; projectKeyOf: ProjectKeyOf; signal: AbortSignal },
   ): Promise<void> {
+    const { catalog, projectKeyOf, signal } = context;
     const folder = path.join(this.directory, "export");
     try {
       await rm(folder, { recursive: true, force: true });
@@ -250,7 +290,7 @@ export class Importer {
       if (signal.aborted) return;
       const timers = planTimers(header, plan, catalog, homedir());
       await importTimers(timers, ledger, this.deps.host());
-      await this.keep(folder, plan, signal);
+      await this.keepRooms(ledger, folder, plan, { projectKeyOf, signal });
     } finally {
       await rm(folder, { recursive: true, force: true });
     }
@@ -417,7 +457,22 @@ export class Importer {
   }
 
   private metadata({ chat, context, session }: PlannedChat, pages: number): ImportMetadata {
-    return { id: chat.id, pages, context, session, first: "waiting" };
+    const { pinned, snoozed, questions, draft, queue, wakes, goal } = chat;
+    const pending = [...queue, ...wakes, ...questions.filter(({ answered }) => !answered)];
+    return {
+      id: chat.id,
+      pages,
+      context,
+      session,
+      first: "waiting",
+      importedAt: this.deps.now(),
+      open:
+        pinned !== undefined ||
+        snoozed !== undefined ||
+        goal !== undefined ||
+        draft !== "" ||
+        pending.length > 0,
+    };
   }
 
   private record(
@@ -492,19 +547,36 @@ export class Importer {
     };
   }
 
-  /** Keeps what has no place here: the rooms' messages, and a1pa's own account of the rest. */
-  private async keep(folder: string, { rooms }: Plan, signal: AbortSignal): Promise<void> {
+  /** Brings the rooms, and keeps their messages and a1pa's own account of what has no place here. */
+  private async keepRooms(
+    ledger: Ledger,
+    folder: string,
+    plan: Plan,
+    { projectKeyOf, signal }: { projectKeyOf: ProjectKeyOf; signal: AbortSignal },
+  ): Promise<void> {
     const kept = path.join(this.directory, "kept");
     await mkdir(kept, { recursive: true });
-    const chats = rooms.map(({ id }) => id);
-    const header = await this.deps.exportFromA1pa({ folder, chats, signal });
+    const ids = plan.rooms.map(({ id }) => id);
+    const header = await this.deps.exportFromA1pa({ folder, chats: ids, signal });
     // a1pa's own file, not what the import reads of it: the rest has no other place.
     const text = await readFile(path.join(folder, "export.json"));
     await writeFile(path.join(kept, "export.json.gz"), await promisify(gzip)(text));
-    for (const { id, file } of header.conversations) {
-      if (file && chats.includes(id)) {
-        await cp(path.join(folder, file.path), path.join(kept, `${id}.jsonl.zst`));
-      }
+    const rooms = this.deps.rooms?.();
+    for (const room of header.conversations) {
+      if (!room.file || !ids.includes(room.id)) continue;
+      const source = path.join(folder, room.file.path);
+      await cp(source, path.join(kept, `${room.id}.jsonl.zst`));
+      if (!rooms) continue;
+      await importRoom(room, source, {
+        ledger,
+        host: this.deps.host(),
+        rooms,
+        draft: path.join(this.directory, "room.jsonl"),
+        projectKeyOf: (project) => {
+          const inIt = plan.chats.filter(({ chat }) => chat.project === project);
+          return projectKeyOf(inIt.map(({ chat }) => agentIdOf(chat.id)));
+        },
+      });
     }
   }
 
@@ -525,6 +597,8 @@ export class Importer {
     return host.exclusive(agentId, async () => {
       const record = await host.record(agentId);
       if (record && (await this.isUsers(ledger, id, record))) return false;
+      const database = this.deps.database?.();
+      if (database) await clearHistory(database, agentId);
       await host.removeStored(agentId);
       return true;
     });
@@ -549,7 +623,12 @@ export class Importer {
     for (const id of ledger.projects) if (await host.removeProject(id)) projects.push(id);
     if (chats.length === ids.length) await this.removeImages();
     await rm(path.join(this.directory, "kept"), { recursive: true, force: true });
-    await ledger.add({ t: "forget", chats, workspaces, projects, schedules });
+    const ownRooms = this.deps.rooms?.();
+    const rooms = ownRooms ? await removeRooms(ledger, ownRooms) : [];
+    const files = await removeProjectFiles(ledger);
+    await ledger.add({ t: "forget", chats, workspaces, projects, schedules, rooms, files });
+    const database = this.deps.database?.();
+    if (database) await giveSpaceBack(database);
   }
 }
 

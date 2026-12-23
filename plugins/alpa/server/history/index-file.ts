@@ -10,19 +10,33 @@ const THREAD_SOURCE = `
 const { parentPort, workerData } = require("node:worker_threads");
 const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
 const database = new DatabaseSync(workerData.path, { timeout: 5000 });
+const history = new DatabaseSync(workerData.history, { readOnly: true, timeout: 5000 });
 const statements = new Map();
-const prepare = (sql) => {
-  if (!statements.has(sql)) statements.set(sql, database.prepare(sql));
+const prepare = (sql, from = database) => {
+  if (!statements.has(sql)) statements.set(sql, from.prepare(sql));
   return statements.get(sql);
 };
 const tasks = {
   exec: ({ sql }) => database.exec(sql),
-  run: ({ sql, rows }) => {
-    const statement = prepare(sql);
-    for (const row of rows) statement.run(...row);
+  write: ({ writes }) => {
+    database.exec("BEGIN IMMEDIATE");
+    try {
+      for (const { sql, rows } of writes) {
+        const statement = prepare(sql);
+        for (const row of rows) statement.run(...row);
+      }
+      database.exec("COMMIT");
+    } catch (error) {
+      if (database.isTransaction) database.exec("ROLLBACK");
+      throw error;
+    }
   },
   all: ({ sql, values }) => prepare(sql).all(...values),
-  close: () => database.close(),
+  read: ({ sql, values }) => prepare(sql, history).all(...values),
+  close: () => {
+    history.close();
+    database.close();
+  },
 };
 parentPort.on("message", (task) => {
   try {
@@ -34,10 +48,16 @@ parentPort.on("message", (task) => {
 });
 `;
 
+/** One statement, run once for each row. */
+export interface Write {
+  sql: string;
+  rows: Value[][];
+}
+
 type Task =
   | { kind: "exec"; sql: string }
-  | { kind: "run"; sql: string; rows: Value[][] }
-  | { kind: "all"; sql: string; values: Value[] }
+  | { kind: "write"; writes: Write[] }
+  | { kind: "all" | "read"; sql: string; values: Value[] }
   | { kind: "close" };
 
 type Answer = { rows: unknown[] } | { error: string; code: number };
@@ -62,40 +82,49 @@ interface Waiting {
 }
 
 /**
- * The index file, in a thread of its own: a busy disk can hold a write for seconds. One task at a
- * time: every caller waits for its answer before the next.
+ * The index file, in a thread of its own: a busy disk can hold a read or a write for seconds. The
+ * thread does the tasks in the order they come.
  */
 export class IndexFile {
   private readonly thread: Worker;
-  private waiting: Waiting | null = null;
+  private readonly waiting: Waiting[] = [];
+  private stopped = false;
 
-  constructor(path: string) {
+  /** `history` is Paseo's database, which the thread only reads. */
+  constructor(path: string, history: string) {
     this.thread = new Worker(THREAD_SOURCE, {
       eval: true,
-      workerData: { path },
+      workerData: { path, history },
       // Without it, every search logs that Node calls its SQLite experimental.
       execArgv: ["--disable-warning=ExperimentalWarning"],
     });
     this.thread.on("message", (answer: Answer) => {
-      if ("rows" in answer) this.waiting?.resolve(answer.rows);
-      else this.fail(answer.error, answer.code);
+      const first = this.waiting.shift();
+      if ("rows" in answer) first?.resolve(answer.rows);
+      else first?.reject(new IndexFileError(answer.error, answer.code));
     });
     this.thread.on("error", (error: Error & { errcode?: number }) =>
-      this.fail(error.message, error.errcode ?? 0),
+      this.stop(error.message, error.errcode ?? 0),
     );
-    this.thread.on("exit", () => this.fail("The index thread stopped", 0));
+    this.thread.on("exit", () => this.stop("The index thread stopped", 0));
   }
 
   async exec(sql: string): Promise<void> {
     await this.ask({ kind: "exec", sql });
   }
 
-  async run(sql: string, rows: Value[][]): Promise<void> {
-    if (rows.length > 0) await this.ask({ kind: "run", sql, rows });
+  /** All of it, or nothing. */
+  async write(writes: Write[]): Promise<void> {
+    await this.ask({ kind: "write", writes });
   }
 
   async all<T>(sql: string, ...values: Value[]): Promise<T[]> {
     return (await this.ask({ kind: "all", sql, values })) as T[];
+  }
+
+  /** From Paseo's database. */
+  async read<T>(sql: string, ...values: Value[]): Promise<T[]> {
+    return (await this.ask({ kind: "read", sql, values })) as T[];
   }
 
   async close(): Promise<void> {
@@ -106,13 +135,15 @@ export class IndexFile {
     }
   }
 
-  private fail(message: string, code: number): void {
-    this.waiting?.reject(new IndexFileError(message, code));
+  private stop(message: string, code: number): void {
+    this.stopped = true;
+    for (const { reject } of this.waiting.splice(0)) reject(new IndexFileError(message, code));
   }
 
   private ask(task: Task): Promise<unknown[]> {
+    if (this.stopped) return Promise.reject(new IndexFileError("The index thread stopped", 0));
     return new Promise((resolve, reject) => {
-      this.waiting = { resolve, reject };
+      this.waiting.push({ resolve, reject });
       // oxlint-disable-next-line unicorn/require-post-message-target-origin -- A thread has no origin.
       this.thread.postMessage(task);
     });

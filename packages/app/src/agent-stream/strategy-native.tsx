@@ -30,7 +30,7 @@ import { Button } from "@/components/ui/button";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useNativeSplashHold } from "@/native-splash";
 import { useTranslation } from "react-i18next";
-import type { StreamItem } from "@/types/stream";
+import { getStreamItemMessageId, type StreamItem } from "@/types/stream";
 import type { Theme } from "@/styles/theme";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useIsMobilePanelActive } from "@/mobile-panels/provider";
@@ -498,6 +498,25 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     };
   }, [clearPendingUserScrollEnd, disposeHistoryStart, evaluateHistoryStart]);
 
+  // Asked before the list has placed its rows, a message waits: the first scroll goes to the end.
+  const askedMessageIdRef = useRef<string | null>(null);
+  const scrollToMessage = useStableEvent((messageId: string) => {
+    if (!isListPlacedRef.current) {
+      askedMessageIdRef.current = messageId;
+      return;
+    }
+    askedMessageIdRef.current = null;
+    const index = rows.findIndex((item) => getStreamItemMessageId(item) === messageId);
+    if (index === -1) return;
+    cancelDisclosureHold();
+    bottomAnchorController.detachByUser();
+    void listRef.current?.scrollToIndex({ index, animated: false, viewPosition: 0 });
+  });
+  useEffect(() => {
+    if (isListPlaced && askedMessageIdRef.current !== null)
+      scrollToMessage(askedMessageIdRef.current);
+  }, [isListPlaced, scrollToMessage]);
+
   useEffect(() => {
     const handle: StreamViewportHandle = {
       scrollToBottom: (reason = "jump-to-bottom") => {
@@ -510,6 +529,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
         bottomAnchorController.prepareForStickyViewportChange();
       },
       holdRow,
+      scrollToMessage,
     };
     viewportRef.current = handle;
     return () => {
@@ -517,7 +537,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
         viewportRef.current = null;
       }
     };
-  }, [agentId, bottomAnchorController, holdRow, viewportRef]);
+  }, [agentId, bottomAnchorController, holdRow, scrollToMessage, viewportRef]);
 
   // The scroll-to-bottom button shows whenever following would not resume on its own. A detached
   // list resumes only from the end, so the button shows anywhere short of it. While following, the

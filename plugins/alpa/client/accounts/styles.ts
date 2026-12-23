@@ -56,7 +56,9 @@ function createStyles(theme: Theme, compact: boolean) {
     gaugeFull: { ...fill, backgroundColor: colors.statusDanger },
     gaugePercent: { ...small, width: 40, textAlign: "right" },
     gaugeReset: { ...small, width: 136, textAlign: "right" },
-    row: { paddingVertical: 8 },
+    row: { paddingVertical: 8, alignItems: "flex-start", gap: 4 },
+    rowAction: { minHeight: 28, justifyContent: "center" },
+    rowActionText: { color: colors.foreground, fontSize: base },
     settingsUsage: { paddingHorizontal: 16, paddingBottom: 14 },
     userCode: { color: colors.foreground, fontSize: 20, letterSpacing: 2 },
   });

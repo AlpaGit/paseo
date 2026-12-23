@@ -12,9 +12,11 @@ import {
   type Run,
 } from "../../shared/import/contracts.js";
 import { Chats } from "./chats.js";
+import { canWrite, Files } from "./files.js";
 import { LeftOut } from "./left-out.js";
 import { messages } from "./messages.js";
 import { useAct, useLook, useLookAgain, useRun } from "./queries.js";
+import { Rooms } from "./rooms.js";
 import { useStyles, type Theme } from "./styles.js";
 import { Timers } from "./timers.js";
 
@@ -75,6 +77,22 @@ function Found({ found, run, theme }: { found: FoundData; run: Run; theme: Theme
         .filter((chat) => isWaiting(chat) && !except.has(chat.id)),
     [except, found],
   );
+  // Each project's own choice; one whose file the user deleted is only written again if asked.
+  const [chosen, setChosen] = useState<Readonly<Record<string, boolean>>>({});
+  const choose = useCallback(
+    (folder: string, wanted: boolean) => setChosen((current) => ({ ...current, [folder]: wanted })),
+    [],
+  );
+  const files = useMemo(
+    () =>
+      new Set(
+        found.files
+          .filter((file) => canWrite(file) && (chosen[file.folder] ?? file.state === "new"))
+          .map(({ folder }) => folder),
+      ),
+    [chosen, found],
+  );
+  const rooms = found.rooms.filter(({ state }) => state === "new" || state === "grown").length;
   const busy = run.phase !== "idle";
   return (
     <>
@@ -83,12 +101,22 @@ function Found({ found, run, theme }: { found: FoundData; run: Run; theme: Theme
           {busy ? (
             <Progress run={run} theme={theme} />
           ) : (
-            <Start waiting={waiting} except={except} run={run} />
+            <Start
+              waiting={waiting}
+              others={files.size + rooms}
+              except={except}
+              files={files}
+              run={run}
+            />
           )}
         </SettingsCard>
       </SettingsSection>
       <Chats projects={found.projects} except={except} onChange={change} disabled={busy} />
       {found.timers.length > 0 ? <Timers timers={found.timers} /> : null}
+      {found.files.length > 0 ? (
+        <Files files={found.files} wanted={files} onChange={choose} disabled={busy} />
+      ) : null}
+      {found.rooms.length > 0 ? <Rooms rooms={found.rooms} /> : null}
       {found.left.length > 0 ? <LeftOut left={found.left} keptIn={found.keptIn} /> : null}
       {found.imported > 0 && !busy ? <Undo /> : null}
     </>
@@ -97,11 +125,16 @@ function Found({ found, run, theme }: { found: FoundData; run: Run; theme: Theme
 
 function Start({
   waiting,
+  others,
   except,
+  files,
   run,
 }: {
   waiting: readonly FoundChat[];
+  /** How many files and rooms wait too. */
+  others: number;
   except: ReadonlySet<string>;
+  files: ReadonlySet<string>;
   run: Run;
 }) {
   const { t } = useTranslation(messages);
@@ -109,10 +142,13 @@ function Start({
   const lookAgain = useLookAgain();
   const start = useRpc(startImport);
   const onStart = useCallback(
-    () => void act(() => start({ except: [...except] })),
-    [act, except, start],
+    () => void act(() => start({ except: [...except], files: [...files] })),
+    [act, except, files, start],
   );
-  const onGoOn = useCallback(() => void act(() => start({ except: null })), [act, start]);
+  const onGoOn = useCallback(
+    () => void act(() => start({ except: null, files: [] })),
+    [act, start],
+  );
   const onLook = useCallback(() => void lookAgain(), [lookAgain]);
   if (run.interrupted) {
     return (
@@ -124,13 +160,23 @@ function Start({
       />
     );
   }
-  if (waiting.length === 0) {
+  if (waiting.length === 0 && others === 0) {
     return (
       <SettingsAction
         label={t("upToDate")}
         hint={t("upToDateHint")}
         actionLabel={t("look")}
         onPress={onLook}
+      />
+    );
+  }
+  if (waiting.length === 0) {
+    return (
+      <SettingsAction
+        label={t("othersReady")}
+        hint={t("othersReadyHint")}
+        actionLabel={t("start")}
+        onPress={onStart}
       />
     );
   }

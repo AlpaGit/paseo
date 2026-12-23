@@ -23,11 +23,14 @@ export interface Conversation {
 
 export interface Message {
   seq: number;
+  /** The last recorded event of the message, which is how the app knows it. */
+  seqEnd: number;
   row: StoredRow;
 }
 
 interface RowRecord {
   seq: number;
+  seqEnd: number;
   type: string;
   row: string;
 }
@@ -35,8 +38,21 @@ interface RowRecord {
 const CONVERSATION =
   "SELECT id AS scopeId, agent_id AS agentId, subagent_id AS subagentId, epoch, " +
   "next_seq - 1 AS lastSeq FROM timeline_scopes";
-const ROW = "SELECT seq_start AS seq, item_type AS type, row FROM timeline_rows";
+const ROW = "SELECT seq_start AS seq, seq_end AS seqEnd, item_type AS type, row FROM timeline_rows";
 const ACTIVE = "scope_id = ? AND retired_by IS NULL";
+/** What the user and the agents said. */
+export const IS_SAID = "item_type IN ('user_message', 'assistant_message')";
+
+/** Paseo keeps the text of a streamed message beside its row, one piece per event. */
+function isStreamed(type: string): boolean {
+  return type === "assistant_message" || type === "reasoning";
+}
+
+export function parseRow(row: string, pieces?: readonly string[]): StoredRow {
+  const parsed = JSON.parse(row) as StoredRow;
+  if (pieces) parsed.item.text = pieces.map((piece) => JSON.parse(piece) as string).join("");
+  return parsed;
+}
 
 export function conversationAddress(conversation: Conversation): string {
   const { agentId, subagentId } = conversation;
@@ -48,12 +64,16 @@ export function conversationAddress(conversation: Conversation): string {
  * took out of a conversation are left out, as in the app.
  */
 export class HistoryStore {
+  static fileOf(home: string): string {
+    return path.join(home, "paseo.db");
+  }
+
   private readonly statements = new Map<string, Statement>();
 
   private constructor(private readonly database: Database) {}
 
   static open(home: string): HistoryStore {
-    const database = openDatabase(path.join(home, "paseo.db"), { readOnly: true });
+    const database = openDatabase(HistoryStore.fileOf(home), { readOnly: true });
     const stored = database
       .prepare("SELECT min_reader_version AS version FROM schema_versions WHERE module = ?")
       .get<{ version: number }>("timeline");
@@ -64,12 +84,30 @@ export class HistoryStore {
     );
   }
 
+  /** Opens Paseo's history for one task. */
+  static async with<Result>(
+    home: string,
+    task: (store: HistoryStore) => Result | Promise<Result>,
+  ): Promise<Result> {
+    const store = HistoryStore.open(home);
+    try {
+      return await task(store);
+    } finally {
+      store.close();
+    }
+  }
+
   close(): void {
     this.database.close();
   }
 
   conversations(): Conversation[] {
     return this.prepare(CONVERSATION).all<Conversation>();
+  }
+
+  /** The agents' own conversations, without those of their CLI's subagents. */
+  roots(): Conversation[] {
+    return this.prepare(`${CONVERSATION} WHERE subagent_id IS NULL`).all<Conversation>();
   }
 
   /** The agent's conversation, then those of its CLI's subagents. */
@@ -139,18 +177,12 @@ export class HistoryStore {
     return record ? (JSON.parse(record.row) as StoredRow).item.data : null;
   }
 
-  /**
-   * The messages written or changed after `seq`. A message keeps its number while it grows, so this
-   * goes through Paseo's map from each recorded event to its message.
-   */
-  changedAfter(scopeId: number, seq: number): number[] {
-    return this.prepare(
-      "SELECT DISTINCT row_seq_start AS seq FROM timeline_source_ranges " +
-        "WHERE scope_id = ? AND row_seq_start IS NOT NULL AND start_seq >= COALESCE((" +
-        "SELECT MAX(start_seq) FROM timeline_source_ranges WHERE scope_id = ? AND start_seq <= ?), 0)",
-    )
-      .all<{ seq: number }>(scopeId, scopeId, seq)
-      .map((row) => row.seq);
+  /** The last thing said before a step, which stands above it in the app. */
+  saidBefore(scopeId: number, seq: number): Message | null {
+    const record = this.prepare(
+      `${ROW} WHERE ${ACTIVE} AND ${IS_SAID} AND seq_start < ? ORDER BY seq_start DESC LIMIT 1`,
+    ).get<RowRecord>(scopeId, seq);
+    return record ? this.message(scopeId, record) : null;
   }
 
   /** Which tool call started which of the CLI's subagents, by call ID. */
@@ -174,16 +206,18 @@ export class HistoryStore {
     return statement;
   }
 
-  private message(scopeId: number, { seq, type, row }: RowRecord): Message {
-    const parsed = JSON.parse(row) as StoredRow;
-    // Paseo keeps the text of a streamed message beside its row, one piece per event.
-    if (type === "assistant_message" || type === "reasoning")
-      parsed.item.text = this.prepare(
-        "SELECT text_json AS piece FROM timeline_text WHERE scope_id = ? AND seq_start = ? ORDER BY seq",
-      )
-        .all<{ piece: string }>(scopeId, seq)
-        .map(({ piece }) => JSON.parse(piece) as string)
-        .join("");
-    return { seq, row: parsed };
+  private message(scopeId: number, { seq, seqEnd, type, row }: RowRecord): Message {
+    if (!isStreamed(type)) return { seq, seqEnd, row: parseRow(row) };
+    const pieces = this.prepare(
+      "SELECT text_json AS piece FROM timeline_text WHERE scope_id = ? AND seq_start = ? ORDER BY seq",
+    ).all<{ piece: string }>(scopeId, seq);
+    return {
+      seq,
+      seqEnd,
+      row: parseRow(
+        row,
+        pieces.map(({ piece }) => piece),
+      ),
+    };
   }
 }

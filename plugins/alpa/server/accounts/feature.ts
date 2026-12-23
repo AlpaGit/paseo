@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { PluginCleanup } from "@getpaseo/plugin";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
@@ -6,39 +7,43 @@ import {
   followLogin,
   listAccounts,
   removeAccount,
+  stopWaiting,
   submitLoginCode,
   switchAccount,
   switchingSettings,
   updateAccount,
-  type AccountKind,
+  type SwitchingSettings,
 } from "../../shared/accounts/contracts.js";
 import type { PluginHookContext } from "@getpaseo/plugin/server";
-import { CODEX_SETUP } from "./codex-home.js";
-import { GEMINI_SETUP, geminiHome } from "./gemini-home.js";
 import {
   agyCommand,
   followSignedInAccount,
   isGoogleSignedIn,
   refreshGoogleModels,
 } from "./google.js";
+import { adoptFrom, listFromA1pa } from "./adopt.js";
+import { provideForSwitch } from "./for-switch.js";
+import { afterSignIn, eraseAccount, ownLoginPlace, prepareAccount } from "./homes.js";
 import { alpaHost } from "./host.js";
 import { startClaudeLogin, startCodexLogin, startGoogleLogin } from "./login-process.js";
 import { LoginSessions } from "./login-sessions.js";
 import { cliCommand, codexHome, loginEnv, providerEnv } from "./logins.js";
 import { whenDaemonStarts } from "../start.js";
 import { AccountsRuntime } from "./runtime.js";
-import { prepareHome, removeHome, type SharedSetup } from "./shared-home.js";
-import { accountStore, isDefaultAccount } from "./store.js";
+import { accountStore, isDefaultAccount, type Account } from "./store.js";
 import { UsageReader } from "./usage.js";
-
-const SETUPS: Record<AccountKind, SharedSetup> = {
-  claude: { stores: [], files: [], folders: [], logins: [".credentials.json"] },
-  codex: CODEX_SETUP,
-  google: GEMINI_SETUP,
-};
 
 function log(message: string, error: unknown): void {
   console.warn(`[accounts] ${message}`, error);
+}
+
+/** Paseo gives a plugin its settings to read; writing them goes through the RPC the app uses. */
+async function writeSwitching(values: SwitchingSettings): Promise<void> {
+  const host = alpaHost();
+  const state = z
+    .object({ revision: z.string() })
+    .parse(await host?.call("settings.accounts.read", {}));
+  await host?.call("settings.accounts.write", { revision: state.revision, values });
 }
 
 export function contributeAccounts(server: PluginServerContext): PluginCleanup {
@@ -69,6 +74,13 @@ export function contributeAccounts(server: PluginServerContext): PluginCleanup {
       log("could not read the models of the Google accounts", error);
     }
   }
+  async function signedIn(account: Account): Promise<void> {
+    usage.signedInAgain(account.id);
+    await afterSignIn(store, account).catch((error: unknown) =>
+      log("could not share a new login with a1pa", error),
+    );
+    if (account.kind === "google") await followGoogle(true);
+  }
   void followGoogle();
   const settings = server.registerSettings(switchingSettings);
   const logins = new LoginSessions();
@@ -88,7 +100,7 @@ export function contributeAccounts(server: PluginServerContext): PluginCleanup {
     api ??= paseo;
     runtime.attach(paseo);
   }
-  const stopWaiting = whenDaemonStarts(attach);
+  const forgetStart = whenDaemonStarts(attach);
 
   server.addHook("agent.create.before", async ({ request }, { paseo }) => {
     attach(paseo);
@@ -122,10 +134,8 @@ export function contributeAccounts(server: PluginServerContext): PluginCleanup {
     if (!account || isDefaultAccount(account)) throw new Error("This account cannot be removed");
     const erase = async () => {
       logins.cancel(id);
-      await store.remove(id);
-      // Before the folder goes: the models may be read from it.
+      await eraseAccount(store, account);
       if (account.kind === "google") await followGoogle();
-      await removeHome(SETUPS[account.kind], store.folder(id));
     };
     return { working: await runtime.remove(paseo, account, { cutTurns, erase }) };
   });
@@ -133,26 +143,28 @@ export function contributeAccounts(server: PluginServerContext): PluginCleanup {
     applied: await runtime.switchTo(paseo, agentId, accountId),
   }));
 
+  server.handle(stopWaiting, async ({ agentId }, { paseo }) => {
+    attach(paseo);
+    return { stopped: await runtime.stopWaiting(agentId) };
+  });
+
   server.handle(followLogin, ({ accountId, method }, { paseo, push, signal }) => {
     const stop = logins.follow(
       accountId,
       async (onView) => {
-        const account = await store.find(accountId);
-        if (!account) throw new Error("Unknown account");
+        const known = await store.find(accountId);
+        if (!known) throw new Error("Unknown account");
+        const account = await ownLoginPlace(store, known);
         const { config } = await paseo.config.get();
         const folder = store.folder(account.id);
         const own = providerEnv(account.kind, config.providers, env);
         const added = !isDefaultAccount(account);
-        if (added && account.kind === "codex")
-          await prepareHome(CODEX_SETUP, codexHome(own), folder);
-        if (added && account.kind === "google")
-          await prepareHome(GEMINI_SETUP, geminiHome(env), folder);
+        await prepareAccount(store, account, { env, codexHome: async () => codexHome(own) });
         const input = {
           env: loginEnv(account, folder, own),
           onView: (view: Parameters<typeof onView>[0]) => {
-            if (view.state === "done") usage.signedInAgain(account.id);
             onView(view);
-            if (view.state === "done" && account.kind === "google") void followGoogle(true);
+            if (view.state === "done") void signedIn(account);
           },
         };
         switch (account.kind) {
@@ -185,8 +197,34 @@ export function contributeAccounts(server: PluginServerContext): PluginCleanup {
     return {};
   });
 
+  const connected = () => {
+    if (!api) throw new Error("The daemon is still starting");
+    return api;
+  };
+  const withdraw = provideForSwitch({
+    adoptAccounts: (from) => adoptFrom(store, from, env),
+    async openAdopted() {
+      const rules = await store.settingsToOpen();
+      if (rules) await writeSwitching(rules);
+      await store.open();
+      await followGoogle(true);
+    },
+    resumeTurns: (turns) => runtime.resumeTurns(connected(), turns),
+    turnsWaiting: () => runtime.turnsWaiting(),
+    async giveBackAccounts() {
+      await runtime.dropTurns();
+      for (const account of await listFromA1pa(store))
+        await runtime.remove(connected(), account, {
+          cutTurns: true,
+          erase: () => eraseAccount(store, account),
+        });
+      await followGoogle(true);
+    },
+  });
+
   return () => {
-    stopWaiting();
+    withdraw();
+    forgetStart();
     runtime.dispose();
     logins.dispose();
   };

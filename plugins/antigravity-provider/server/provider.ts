@@ -27,9 +27,10 @@ const systemPromptCapability = z.object({
 // ends the turn with end_turn (seen on agy 1.5.17 to 1.5.19). The framed form may follow a reply;
 // without the leading newline it only counts when it is the whole message, so quotes stay replies.
 // 1.6.2 writes a used-up plan ("You have exhausted your capacity on this model.") and a refused
-// request ("INVALID_ARGUMENT (code 400): …", "… (UNAVAILABLE (code 503): …)") the same way.
+// request ("INVALID_ARGUMENT (code 400): …", "… (UNAVAILABLE (code 503): …)") the same way, and what it
+// still could not reach after twelve tries of its own, with no code at all.
 const trailingExecutorError =
-  /\n⚠ ((?:agent executor error|failed to construct executor): [^\r\n]+|You have exhausted your (?:quota|capacity)[^\r\n]*|[^\r\n]*\b[A-Z_]+ \(code \d{3}\): [^\r\n]+)\n$/;
+  /\n⚠ ((?:agent executor error|failed to construct executor): [^\r\n]+|You have exhausted your (?:quota|capacity)[^\r\n]*|(?:There was a network issue|Our servers are experiencing high traffic|The model API is currently overloaded|The model encountered an internal error)[^\r\n]*|[^\r\n]*\b[A-Z_]+ \(code \d{3}\): [^\r\n]+)\n$/;
 const standaloneExecutorError =
   /^(?:⚠\ufe0f?\s*)?((?:agent executor error|failed to construct executor): [^\r\n]+)\n?$/;
 

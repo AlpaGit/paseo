@@ -36,6 +36,7 @@ import type {
   PluginAttachmentSourceContribution,
   PluginThemeContribution,
   PluginCommandCenterItemContribution,
+  PluginMessageSearchContribution,
   PluginClientSlashCommandContribution,
   PluginSidebarContribution,
   PluginScreenContribution,
@@ -230,6 +231,8 @@ export function runPluginClientBundle(
   const newWorkspaceItemIds = new Set<string>();
   const workspacePanelIds = new Set<string>();
   const commandCenterItemIds = new Set<string>();
+  const messageSearches: PluginMessageSearchContribution[] = [];
+  const messageSearchIds = new Set<string>();
   const actionIds = new Set<string>();
   const skippedActionIds = new Set<string>();
   const keybindingIds = new Set<string>();
@@ -817,6 +820,17 @@ export function runPluginClientBundle(
         () => commandCenterItemIds.delete(normalizedId),
       );
     },
+    addMessageSearch(contribution: PluginMessageSearchContribution) {
+      const normalizedId = requireId(contribution.id, "message search id");
+      if (messageSearchIds.has(normalizedId))
+        throw new Error(`Duplicate message search: ${normalizedId}`);
+      if (typeof contribution.search !== "function")
+        throw new Error(`Message search ${normalizedId} has no search`);
+      messageSearchIds.add(normalizedId);
+      return register(messageSearches, { ...contribution, id: normalizedId }, () =>
+        messageSearchIds.delete(normalizedId),
+      );
+    },
     addSlashCommand(contribution: PluginClientSlashCommandContribution) {
       const name = requireId(contribution.name, "client slash command name");
       if (clientSlashCommandNames.has(name)) {
@@ -1059,6 +1073,7 @@ export function runPluginClientBundle(
     actions: collector.actions,
     keybindings: collector.keybindings,
     commandCenterItems: collector.commandCenterItems,
+    messageSearches,
     clientSlashCommands: collector.clientSlashCommands,
     attachmentSources: collector.attachmentSources,
     themes: collector.themes,

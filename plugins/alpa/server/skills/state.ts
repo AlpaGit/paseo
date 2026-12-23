@@ -18,6 +18,8 @@ export interface Situation {
   asks: boolean;
   /** The agent can create others. */
   delegates: boolean;
+  /** Paseo reviews its work after each turn. */
+  reviewed: boolean;
   /** It has subagents of its own. */
   leads: boolean;
   /** What is not in production yet, as the user said it. */
@@ -38,6 +40,7 @@ export function judge(skill: Skill, mode: Mode, situation: Situation): Verdict {
   // Whoever rewrites one of these changes its words, not when it applies.
   if (name === CUTOVER) return only(situation.cutover === "project");
   if (name === CUTOVER_FEATURE) return only(situation.cutover === "feature");
+  if (name === "adversarial-review") return only(situation.reviewed && mode !== "off");
   // A skill about tools the agent does not have would only mislead it.
   if (name === "decisions" && !situation.asks) return only(false);
   if (DELEGATION.has(name) && !situation.delegates) return only(false);

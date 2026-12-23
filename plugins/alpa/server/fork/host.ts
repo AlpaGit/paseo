@@ -4,18 +4,23 @@
  */
 const HOST = Symbol.for("paseo.fork.alpa.fork");
 
+interface Request {
+  agentId: string;
+  /** Called with the fork's ID before it does anything. */
+  onFork(agentId: string): Promise<void>;
+}
+
 export interface ForkHost {
-  copy(input: {
-    agentId: string;
-    title: string | null;
-    through: { seq: number } | { messageId: string } | null;
-  }): Promise<{ agentId: string; workspaceId: string | null } | null>;
+  copy(
+    input: Request & {
+      title: string | null;
+      through: { seq: number } | { messageId: string } | null;
+    },
+  ): Promise<{ agentId: string; workspaceId: string | null } | null>;
   /** `copied` is false when the subagent starts from an excerpt of the chat instead. */
-  delegate(input: {
-    agentId: string;
-    title: string;
-    task: string;
-  }): Promise<{ agentId: string; copied: boolean }>;
+  delegate(
+    input: Request & { title: string; task: string },
+  ): Promise<{ agentId: string; copied: boolean }>;
 }
 
 export function forkHost(): ForkHost {

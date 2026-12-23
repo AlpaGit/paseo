@@ -13,6 +13,7 @@ import {
 } from "../../shared/decisions/contracts.js";
 import { resolveHome } from "../accounts/store.js";
 import { whenDaemonStarts } from "../start.js";
+import { answerIsAsking } from "./blocking.js";
 import { ASK_DESCRIPTION, askInput } from "./prompt.js";
 import { DecisionsRuntime } from "./runtime.js";
 import { DecisionStore } from "./store.js";
@@ -32,6 +33,7 @@ export function contributeDecisions(server: PluginServerContext): PluginCleanup 
     if (state.status === "ready") runtime.setAuto(state.values.auto);
   });
 
+  answerIsAsking((agentId) => runtime.isAsking(agentId));
   const stopWaiting = whenDaemonStarts((paseo) => {
     runtime
       .daemonStarted(paseo)
