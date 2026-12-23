@@ -20,6 +20,27 @@ export function setBeforeStoredAgentOpens(run: BeforeOpen): () => void {
   };
 }
 
+let holdsHeartbeats: (agentId: string) => boolean = () => false;
+
+export function setHeartbeatHold(holds: (agentId: string) => boolean): () => void {
+  holdsHeartbeats = holds;
+  return () => {
+    if (holdsHeartbeats === holds) holdsHeartbeats = () => false;
+  };
+}
+
+/**
+ * Whether an agent's due heartbeat stays due: it works, so the run would be refused and counted all
+ * the same, or `plugins/alpa` has something to give it first. It then runs once, however long that
+ * took.
+ */
+export function heartbeatWaits(
+  agentId: string,
+  agents: { hasInFlightRun(agentId: string): boolean },
+): boolean {
+  return agents.hasInFlightRun(agentId) || holdsHeartbeats(agentId);
+}
+
 let readAgentId: (id: string) => string = (id) => id;
 
 export function setAgentIdReader(read: (id: string) => string): () => void {

@@ -7,7 +7,7 @@ import {
   problemSchema,
   stageSchema,
 } from "../../shared/switch/contracts.js";
-import { questionSchema } from "../../shared/decisions/contracts.js";
+import { answerSchema, questionSchema } from "../../shared/decisions/contracts.js";
 import { replaceFile } from "../write-file.js";
 
 const messageSchema = z.object({
@@ -19,6 +19,21 @@ const messageSchema = z.object({
 });
 export type Message = z.infer<typeof messageSchema>;
 
+const questionSetSchema = z.object({
+  /** Its number in a1pa. */
+  set: z.number(),
+  next: z.string().nullable(),
+  questions: z.array(
+    z.object({
+      question: questionSchema,
+      answer: answerSchema.nullable(),
+      told: z.boolean(),
+      was: z.string().nullable(),
+    }),
+  ),
+});
+export type QuestionSet = z.infer<typeof questionSetSchema>;
+
 /** One conversation whose work goes on. */
 const workSchema = z.object({
   agentId: z.string(),
@@ -28,7 +43,8 @@ const workSchema = z.object({
   resume: z.object({ why: z.enum(["cut", "limit"]), text: z.string() }).nullable(),
   /** What follows it, in order. */
   messages: z.array(messageSchema),
-  questions: z.array(questionSchema),
+  /** What each call of `ask` still waits for, whole. */
+  questions: z.array(questionSetSchema),
   goal: z
     .object({
       objective: z.string(),
@@ -45,6 +61,36 @@ const timerSchema = z.object({
   next: z.number().nullable(),
 });
 export type TimerToStart = z.infer<typeof timerSchema>;
+
+const saidSchema = z.object({ id: z.string(), text: z.string() });
+export type Said = z.infer<typeof saidSchema>;
+
+const progressSchema = z.object({
+  /** Its next run; null once it had its last. */
+  next: z.number().nullable(),
+  left: z.number().nullable(),
+  /** The user paused it here. */
+  paused: z.boolean(),
+});
+export type Progress = z.infer<typeof progressSchema>;
+
+const capturedSchema = z.object({
+  /** Every agent the work is stopped in. */
+  agents: z.array(z.string()),
+  /** By a1pa's ids: what each chat was to answer, then what waited behind it. */
+  chats: z.record(
+    z.string(),
+    z.object({
+      asked: z.array(saidSchema),
+      queued: z.array(saidSchema),
+      /** Its turn is still a1pa's own to take up. */
+      isTheirs: z.boolean(),
+    }),
+  ),
+  /** By the keys of `server/import/timers.ts`. */
+  timers: z.record(z.string(), progressSchema),
+});
+export type Captured = z.infer<typeof capturedSchema>;
 
 const fileSchema = z.object({
   version: z.literal(1),
@@ -65,11 +111,8 @@ const fileSchema = z.object({
   leftovers: z.array(leftoverSchema),
   problem: problemSchema.nullable(),
   seen: z.boolean(),
-  /** What a1pa is told on the way back. */
-  back: z
-    .object({ wentOn: z.array(z.string()), toSend: z.record(z.string(), z.array(z.string())) })
-    .nullable()
-    .default(null),
+  /** What a1pa is told on the way back, as it is found: `way-back.ts`. */
+  back: capturedSchema.nullable().default(null),
   doneAt: z.number().nullable(),
 });
 export type SwitchFile = z.infer<typeof fileSchema>;

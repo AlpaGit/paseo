@@ -53,6 +53,15 @@ const questionSchema = z.object({
     blocks: z.boolean().default(false),
   }),
   answered: z.boolean(),
+  /** Those of one call of `ask` share it: their answers leave together. */
+  set: z.number().default(0),
+  /** Not said of a secret one. */
+  answer: z
+    .union([z.object({ picked: z.array(z.number()) }), z.object({ own: z.string() })])
+    .optional(),
+  told: z.boolean().default(false),
+  was: z.string().optional(),
+  next: z.string().optional(),
 });
 
 /** A message with the files joined to it: each one's name in a1pa's store, then the user's. */

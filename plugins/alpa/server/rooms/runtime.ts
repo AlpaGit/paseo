@@ -184,20 +184,28 @@ export class RoomsRuntime {
   /**
    * A room from elsewhere, with its log. One that is here already keeps what the user made of it,
    * and stays as it is when someone spoke there since it was `before` long. Says whether it came.
+   * `renewed`: its members and what each read come again too.
    */
-  async bring(room: Room, log: { file: string; size: number; before: number }): Promise<boolean> {
+  async bring(
+    room: Room,
+    log: { file: string; size: number; before: number },
+    renewed = false,
+  ): Promise<boolean> {
     const { store } = this.deps;
     await store.load();
     const here = store.room(room.id);
     if (!(await this.deps.log.replace(room.id, log, here ? log.before : null))) return false;
-    if (here) here.lastPostAt = room.lastPostAt;
+    const others = this.rooms().filter(({ id }) => id !== room.id);
+    const taken = new Set(others.flatMap(({ added }) => added));
+    const added = room.added.filter((agentId) => !taken.has(agentId));
+    if (here && renewed) Object.assign(here, room, { projectKey: here.projectKey, added });
+    else if (here) here.lastPostAt = room.lastPostAt;
     else {
-      const taken = new Set(this.rooms().flatMap(({ added }) => added));
       const hasRoom = this.rooms().some(({ projectKey }) => projectKey === room.projectKey);
       this.rooms().push({
         ...room,
         projectKey: hasRoom ? null : room.projectKey,
-        added: room.added.filter((agentId) => !taken.has(agentId)),
+        added,
       });
     }
     await this.changed();

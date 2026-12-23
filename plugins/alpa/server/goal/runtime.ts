@@ -209,14 +209,18 @@ export class GoalRuntime {
   }
 
   /** See `GoalsForSwitch`. */
-  async take(paseo: Paseo, agentId: string, given: GoalToTake): Promise<boolean> {
+  async take(paseo: Paseo, agentId: string, given: GoalToTake, moveId: string): Promise<boolean> {
     const situation = await situationOf(paseo, agentId);
     if (!situation) return false;
+    const { taken } = this.deps.store;
+    const receipt = `${moveId}/${agentId}`;
     const before = this.goal(agentId);
-    if (!before || before.moving === "left") {
+    if (!taken.includes(receipt) && (!before || before.moving === "left")) {
       const { workspaceId = null } = paseo.agents.ref(agentId).current() ?? {};
       const from = await this.history((store) => beforeLastRequest(store, agentId));
       const { objective, state, reason } = given;
+      // Written with the goal: neither is ever on the disk alone.
+      taken.push(receipt);
       await this.start(agentId, workspaceId, objective, from, {
         state,
         reason,

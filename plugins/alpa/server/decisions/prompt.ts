@@ -56,7 +56,7 @@ export const NOTHING_ASKED =
 export function readQuestions(input: AskInput): Question[] {
   return (input.questions ?? []).map((asked) => {
     const options = asked.options ?? [];
-    return arranged({
+    return arrange({
       text: oneLine(asked.question),
       context: asked.context ?? "",
       choices: options.map((option) => ({
@@ -66,25 +66,28 @@ export function readQuestions(input: AskInput): Question[] {
       })),
       multiple: asked.multiple === true,
       blocks: asked.blocks === true,
-    });
+    }).question;
   });
 }
 
-/** Recommended choices first, and one at most where only one can be picked. */
-export function arranged(question: Question): Question {
+/**
+ * Recommended choices first, and one at most where only one can be picked. `order` holds the place
+ * each choice had.
+ */
+export function arrange(question: Question): { question: Question; order: number[] } {
   const multiple = question.multiple && question.choices.length > 1;
-  const only = question.choices.find((choice) => choice.recommended);
-  const choices = question.choices.map((choice) => ({
-    ...choice,
-    recommended: multiple ? choice.recommended : choice === only,
+  const only = question.choices.findIndex((choice) => choice.recommended);
+  const choices = question.choices.map((choice, place) => ({
+    place,
+    choice: { ...choice, recommended: multiple ? choice.recommended : place === only },
   }));
+  const sorted = [
+    ...choices.filter(({ choice }) => choice.recommended),
+    ...choices.filter(({ choice }) => !choice.recommended),
+  ];
   return {
-    ...question,
-    multiple,
-    choices: [
-      ...choices.filter((choice) => choice.recommended),
-      ...choices.filter((choice) => !choice.recommended),
-    ],
+    question: { ...question, multiple, choices: sorted.map(({ choice }) => choice) },
+    order: sorted.map(({ place }) => place),
   };
 }
 

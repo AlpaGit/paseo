@@ -4,6 +4,7 @@ import { z } from "zod";
 import { problemSchema, workingSchema, type Working } from "../../shared/switch/contracts.js";
 import { findA1pa } from "../import/a1pa.js";
 import { writeWhole } from "../write-file.js";
+import type { Progress } from "./journal.js";
 
 /** What `a1pa-tui hand-over` and `take-back` say, a line each time it changes: a1pa's STORAGE.md §10. */
 const lineSchema = z.union([
@@ -18,12 +19,17 @@ export type Handed =
 
 /** What went on here, by a1pa's ids. */
 export interface Back {
+  /** Names this return: a1pa does its part in each chat once. */
+  id: string;
   /** Their cut turns, waiting messages and queues are not a1pa's to do any more. */
   wentOn: string[];
   /** What was still to be asked here, in order. */
   toSend: Record<string, string[]>;
+  /** Where each chat's wake-ups stand, by their names. */
+  wakes: Record<string, Record<string, Progress>>;
+  tasks: Record<string, Progress>;
 }
-export const NOTHING_DONE: Back = { wentOn: [], toSend: {} };
+export const NOTHING_DONE: Back = { id: "", wentOn: [], toSend: {}, wakes: {}, tasks: {} };
 
 /** a1pa as a program to speak with: the switch's only way to act on it. */
 export interface A1paApp {
@@ -105,8 +111,8 @@ export function a1paApp(env: NodeJS.ProcessEnv, open: readonly string[]): A1paAp
       }
     },
 
-    async takeBack({ wentOn, toSend }, file) {
-      const back = JSON.stringify({ went_on: wentOn, to_send: toSend });
+    async takeBack({ id, wentOn, toSend, wakes, tasks }, file) {
+      const back = JSON.stringify({ id, went_on: wentOn, to_send: toSend, wakes, tasks });
       await writeWhole(file, back);
       const { code, last } = await run(["take-back", "--went-on", file]);
       if (last?.state !== "back") throw new A1paAppError(problemOf(code, last));

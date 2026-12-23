@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import { SCHEDULE_PLUGIN_ACCOUNT, type DaemonCaller } from "../authorization/index.js";
+import { heartbeatWaits } from "../plugins/builtin/alpa-open.js";
 import type { AgentManager } from "../agent/agent-manager.js";
 import type { AgentSessionConfig } from "../agent/agent-sdk-types.js";
 import type { AgentStorage } from "../agent/agent-storage.js";
@@ -730,6 +731,8 @@ export class ScheduleService {
       if (new Date(schedule.nextRunAt).getTime() > now.getTime()) {
         continue;
       }
+      const { target } = schedule;
+      if (target.type === "agent" && heartbeatWaits(target.agentId, this.agentManager)) continue;
       await this.runSchedule(schedule, now);
     }
   }

@@ -8,7 +8,7 @@ import type {
   Working,
 } from "../../shared/switch/contracts.js";
 import type { A1paAccounts, Adoption } from "../accounts/adopt.js";
-import type { AccountsForSwitch } from "../accounts/for-switch.js";
+import { AccountsNotReturnedError, type AccountsForSwitch } from "../accounts/for-switch.js";
 import { A1paMissingError, A1paOutdatedError } from "../import/a1pa.js";
 import type { ProviderEntry } from "../import/catalog.js";
 import type { Header } from "../import/format.js";
@@ -16,20 +16,18 @@ import type { ImportHost } from "../import/host.js";
 import type { Importer } from "../import/importer.js";
 import { agentIdOf, type Plan } from "../import/plan.js";
 import { NoRoomError, type Need } from "../import/room.js";
-import { isWrittenByPlugin } from "../message-origin.js";
 import { listChats } from "../rooms/chats.js";
-import { A1paAppError, NOTHING_DONE, type A1paApp, type Back } from "./a1pa-app.js";
-import type { SwitchFile, SwitchJournal, Work } from "./journal.js";
+import { A1paAppError, NOTHING_DONE, type A1paApp } from "./a1pa-app.js";
+import { closeTo } from "./gate.js";
+import type { Captured, QuestionSet, SwitchFile, SwitchJournal, Work } from "./journal.js";
 import { countAll, isWhole, listLeftovers, mayGoOn, planTimerStarts, planWork } from "./plan.js";
-import { cutHereWords, isResume } from "./words.js";
+import { backOf, NOTHING_CAPTURED, stopWork } from "./way-back.js";
 
 type Paseo = PluginHandlerContext["paseo"];
 
 /** One conversation's queue after another, so that a hundred do not start at once. */
 const BETWEEN_STARTS_MS = 1_500;
 
-/** Rows read back to find what a turn answers. */
-const ASKED_WITHIN = 200;
 const RETRY_MS = 30_000;
 /** Tries before what does not start is told to the user instead. */
 const START_TRIES = 5;
@@ -47,8 +45,10 @@ const NOTHING = {
 /** The parts of this plugin the move goes through, each its own way of not doing a thing twice. */
 export interface SwitchParts {
   accounts: AccountsForSwitch;
-  takeQuestions(work: Work, setId: string, askedAt: number): Promise<void>;
-  takeGoal(paseo: Paseo, work: Work): Promise<boolean>;
+  takeQuestions(work: Work, setId: string, set: QuestionSet, askedAt: number): Promise<void>;
+  giveBackQuestions(agentIds: readonly string[]): Promise<void>;
+  /** Once by move: a goal met since is not made again. */
+  takeGoal(paseo: Paseo, work: Work, moveId: string): Promise<boolean>;
   followGoal(paseo: Paseo, agentId: string): Promise<void>;
   pauseGoals(agentIds: readonly string[]): Promise<void>;
   carrySettings(paseo: Paseo, header: Header): Promise<void>;
@@ -180,8 +180,8 @@ export class Switcher {
     await this.interrupt();
     // It may have left just before; nothing started here.
     const hasLeft = (await this.deps.a1pa.look().catch(() => undefined)) === null;
-    if (hasLeft) await this.deps.a1pa.takeBack(NOTHING_DONE, this.backFile());
-    await this.set({ stage: "idle", problem: null, seen: true });
+    await this.set({ stage: hasLeft ? "reopening" : "idle", problem: null, seen: true });
+    if (hasLeft && this.paseo) this.goOn(this.paseo);
   }
 
   async see(): Promise<void> {
@@ -201,7 +201,7 @@ export class Switcher {
 
   async goBack(paseo: Paseo): Promise<void> {
     if (this.file.stage !== "done") throw new Error("There is no move to go back from");
-    await this.set({ stage: "returning", problem: null });
+    await this.set({ stage: "returning", problem: null, back: null });
     this.goOn(paseo);
   }
 
@@ -219,8 +219,8 @@ export class Switcher {
         () => false,
       );
       if (isBack) {
-        await this.stopHere();
-        await this.set({ stage: "idle", seen: true });
+        await this.stopHere(paseo);
+        await this.rest();
         return;
       }
     }
@@ -229,7 +229,7 @@ export class Switcher {
 
   /** A chat's turn was taken up: what a1pa had queued behind it follows. */
   async turnTaken(agentId: string): Promise<void> {
-    const work = this.file.work.find((one) => one.agentId === agentId);
+    const work = this.isHere && this.file.work.find((one) => one.agentId === agentId);
     if (this.paseo && work) await this.sendMessages(this.paseo, work);
   }
 
@@ -241,6 +241,16 @@ export class Switcher {
   /** Whether the agents that came from a1pa work here now. */
   get isHere(): boolean {
     return this.file.stage === "starting" || this.file.stage === "done";
+  }
+
+  /** Whether a chat still has something of a1pa's to take before its wake-ups. */
+  isFirstWorkComing(agentId: string): boolean {
+    const { work, sent } = this.file;
+    return (
+      this.isHere &&
+      !sent.includes(agentId) &&
+      work.some((one) => one.agentId === agentId && isMoving(one))
+    );
   }
 
   async stop(): Promise<void> {
@@ -296,6 +306,7 @@ export class Switcher {
       checking: () => this.check(paseo),
       starting: () => this.startWork(paseo, signal),
       returning: () => this.giveBack(paseo),
+      reopening: () => this.reopen(),
     };
     for (let run = stages[this.file.stage]; run; run = stages[this.file.stage]) {
       await run();
@@ -310,8 +321,13 @@ export class Switcher {
     switch (this.file.stage) {
       case "checking":
         // Nothing started here: a1pa takes up its work as after any quit.
-        await this.reopenA1pa();
-        await this.set({ stage: "idle", problem, seen: true });
+        await this.set({ stage: "reopening", problem, seen: true });
+        if (this.paseo) this.goOn(this.paseo);
+        return;
+      case "reopening":
+        // Why the move stopped stays said.
+        await this.set({ problem: this.file.problem ?? problem });
+        void this.retry(signal);
         return;
       case "starting":
       case "returning":
@@ -329,12 +345,10 @@ export class Switcher {
     if (this.paseo && !signal.aborted) this.goOn(this.paseo);
   }
 
-  private async reopenA1pa(): Promise<void> {
-    try {
-      await this.deps.a1pa.takeBack(NOTHING_DONE, this.backFile());
-    } catch (error) {
-      console.warn("[switch] a1pa could not be opened again", error);
-    }
+  /** a1pa has let go, and nothing began here: until it is open again, nothing works anywhere. */
+  private async reopen(): Promise<void> {
+    await this.deps.a1pa.takeBack(NOTHING_DONE, this.backFile());
+    await this.set({ stage: "idle" });
   }
 
   private async prepare(paseo: Paseo): Promise<void> {
@@ -399,15 +413,14 @@ export class Switcher {
 
   /** a1pa is closed: the rest comes, then both sides are counted, before anything starts. */
   private async check(paseo: Paseo): Promise<void> {
-    const { importer, host, now } = this.deps;
+    const { importer, host } = this.deps;
     // The mark is looked at again: a daemon that went on from here did not see it.
     if ((await this.deps.a1pa.look()) !== null) return this.set({ stage: "leaving" });
     await this.bring(paseo, true);
     const catalog = await this.deps.catalog(paseo);
     const { header, plan, ledger, timers } = await importer.read(catalog);
     const { files, rooms } = await importer.lookAround(header, plan);
-    const at = now();
-    const work = planWork(header, plan, this.file.id, at);
+    const work = planWork(header, plan, this.file.id);
     const counts = await countAll(plan, { host: host(), ledger, timers, work, rooms });
     await this.set({ counts });
     if (!isWhole(counts)) {
@@ -422,7 +435,7 @@ export class Switcher {
     await this.set({
       stage: "starting",
       work,
-      timers: planTimerStarts(timers, ledger, work, at),
+      timers: planTimerStarts(timers, ledger),
       leftovers: [...this.file.leftovers, ...listLeftovers(header, plan, files)],
     });
   }
@@ -448,12 +461,12 @@ export class Switcher {
     }
     const atRest: string[] = [];
     for (const one of work) {
-      if (one.questions.length > 0)
+      for (const set of one.questions)
         await attempt(one.agentId, () =>
-          parts.takeQuestions(one, `a1pa-${id}-${one.agentId}`, this.deps.now()),
+          parts.takeQuestions(one, `a1pa-${id}-${one.agentId}-${set.set}`, set, this.deps.now()),
         );
       if (!one.goal) continue;
-      const needsTurn = await attempt(one.agentId, () => parts.takeGoal(paseo, one));
+      const needsTurn = await attempt(one.agentId, () => parts.takeGoal(paseo, one, id));
       if (needsTurn && !isMoving(one)) atRest.push(one.agentId);
     }
     for (const { scheduleId, next } of timers) {
@@ -513,11 +526,17 @@ export class Switcher {
   }
 
   private async giveBack(paseo: Paseo): Promise<void> {
-    // Kept before anything stops: cut here, the way back still knows what was under way.
-    if (!this.file.back) await this.set({ back: await this.whatWentOn(paseo) });
-    await this.stopHere();
-    await this.deps.a1pa.takeBack(this.file.back ?? NOTHING_DONE, this.backFile());
+    const captured = await this.stopHere(paseo);
+    const given = new Set(this.file.work.flatMap(({ messages }) => messages.map(({ id }) => id)));
+    const back = backOf(this.file.id, captured, { moved: await this.movedChats(), given });
+    await this.deps.a1pa.takeBack(back, this.backFile());
+    await this.rest();
+  }
+
+  /** What came from a1pa is at rest here: the user may go on with it all the same. */
+  private async rest(): Promise<void> {
     await this.set({ stage: "idle", problem: null, seen: true, back: null });
+    closeTo([]);
   }
 
   /** a1pa's ids of the conversations that did something here, or were to. */
@@ -530,73 +549,36 @@ export class Switcher {
       .filter((id) => goneOn.has(id) || moved.has(agentIdOf(id)));
   }
 
-  private async whatWentOn(paseo: Paseo): Promise<Back> {
-    const waiting = new Set(await this.deps.parts().accounts.turnsWaiting());
-    const wentOn: string[] = [];
-    const toSend: Record<string, string[]> = {};
-    for (const id of await this.movedChats()) {
-      const agentId = agentIdOf(id);
-      const agent = paseo.agents.ref(agentId);
-      const asked = await askedOf(agent);
-      const { items } = await agent.queue.list();
-      // Its turn is a1pa's own to take up, and what a1pa had behind it with it.
-      const isStillTheirs = waiting.has(agentId) || (asked !== null && isResume(asked));
-      const kept = new Set(
-        this.file.work.find((one) => one.agentId === agentId)?.messages.map((one) => one.id),
-      );
-      const left = items
-        .filter((item) => !isStillTheirs || !kept.has(item.id))
-        .map(({ text }) => text);
-      if (!isStillTheirs) wentOn.push(id);
-      if (!isStillTheirs && asked !== null) left.unshift(cutHereWords(asked));
-      if (left.length > 0) toSend[id] = left;
-    }
-    return { wentOn, toSend };
-  }
-
-  /** What came from a1pa does nothing more here. */
-  private async stopHere(): Promise<void> {
+  /** What came from a1pa does nothing more here, nor what it started; what it was at is kept. */
+  private async stopHere(paseo: Paseo): Promise<Captured> {
     const { importer } = this.deps;
-    const host = this.deps.host();
     const parts = this.deps.parts();
-    for (const scheduleId of await importer.scheduleIds()) {
-      if ((await host.scheduleStatus(scheduleId)) === "active")
-        await host.pauseSchedule(scheduleId);
-    }
+    const chats = await importer.chats();
+    const started = new Set(this.file.timers.map(({ scheduleId }) => scheduleId));
+    const schedules = [...(await importer.schedules())].filter(([id]) => started.has(id));
+    const way = {
+      paseo,
+      host: this.deps.host(),
+      imported: new Map([...chats].map(([id, end]) => [agentIdOf(id), { id, end }])),
+      waiting: new Set(await parts.accounts.turnsWaiting()),
+      timers: new Map(schedules),
+      keep: async (captured: Captured) => {
+        closeTo(captured.agents);
+        await this.set({ back: captured });
+      },
+    };
+    await stopWork({ ...way, captured: this.file.back });
     await parts.accounts.giveBackAccounts();
-    const agentIds = await importer.agentIds();
+    const agentIds = [...way.imported.keys()];
     await parts.pauseGoals(agentIds);
-    for (const agentId of agentIds) {
-      if (!host.isBusy(agentId)) continue;
-      const queue = this.paseo?.agents.ref(agentId).queue;
-      const items = (await queue?.list())?.items ?? [];
-      for (const { id } of items) await queue?.withdraw(id);
-      await host.stopTurn(agentId);
-    }
+    await parts.giveBackQuestions(agentIds);
+    // A review or a resume that was starting as they stopped.
+    return stopWork({ ...way, captured: this.file.back ?? NOTHING_CAPTURED });
   }
 
   private backFile(): string {
     return path.join(this.deps.home, "alpa", "went-on.json");
   }
-}
-
-/** What an agent's unfinished turn answers; null when it is at rest. */
-async function askedOf(agent: ReturnType<Paseo["agents"]["ref"]>): Promise<string | null> {
-  const { entries } = await agent.timeline.refetch({ direction: "tail", limit: ASKED_WITHIN });
-  if (agent.status !== "running" && agent.status !== "error") return null;
-  for (const { item } of entries.toReversed()) {
-    // A resume after a limit or a failure asks nothing of its own.
-    if (item.type === "user_message" && !isWrittenByPlugin(item, "accounts")) return item.text;
-    // Paseo shows what other agents, wake-ups and schedules ask as a call of a tool.
-    if (
-      item.type === "tool_call" &&
-      item.callId.startsWith("paseo-") &&
-      item.detail.type === "plain_text" &&
-      item.detail.text
-    )
-      return item.detail.text;
-  }
-  return null;
 }
 
 function isMoving({ resume, messages }: Work): boolean {
@@ -609,6 +591,8 @@ function problemOf(error: unknown): Problem {
     const { disk, needed, free } = error;
     return { kind: "no_room", detail: "", room: { disk, needed, free } };
   }
+  if (error instanceof AccountsNotReturnedError)
+    return { kind: "accounts_held", detail: error.accounts.join(", ") };
   if (error instanceof A1paMissingError) return { kind: "missing", detail: "" };
   if (error instanceof A1paOutdatedError) return { kind: "outdated", detail: "" };
   return { kind: "failed", detail: error instanceof Error ? error.message : String(error) };

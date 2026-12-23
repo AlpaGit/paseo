@@ -76,7 +76,7 @@ interface DetailRow {
   mono?: boolean;
 }
 
-function buildDetailRows({
+export function buildDetailRows({
   plugin,
   listing,
   detail,

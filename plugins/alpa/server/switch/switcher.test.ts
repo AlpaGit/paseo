@@ -8,7 +8,7 @@ import { AT, FakeA1pa, FakeHost, newImporter, wake } from "../import/fakes.js";
 import { agentIdOf } from "../import/plan.js";
 import { NoRoomError } from "../import/room.js";
 import { NOTHING_DONE, type A1paApp, type Back } from "./a1pa-app.js";
-import { SwitchJournal, type SwitchFile, type Work } from "./journal.js";
+import { SwitchJournal, type QuestionSet, type SwitchFile } from "./journal.js";
 import { Switcher, type SwitchParts } from "./switcher.js";
 
 const PARENT = "aaaaaaaaaaaaaaaa";
@@ -31,12 +31,12 @@ class World {
   back: Back | null = null;
   isFull = () => false;
   /** What Paseo says of the agents that are not at rest: the message their turn answers. */
-  readonly unfinished = new Map<string, string>();
+  readonly unfinished = new Map<string, object[]>();
   /** What Paseo's queue took, each message once: a known id changes nothing. */
   readonly sent = new Map<string, string>();
   readonly resumed = new Map<string, string>();
-  readonly questions = new Map<string, number>();
-  readonly queues = new Map<string, { id: string; text: string }[]>();
+  readonly questions = new Map<string, QuestionSet>();
+  readonly queues = new Map<string, { id: string; text: string; sender: { kind: string } }[]>();
 
   constructor() {
     const said: FakeA1pa["chats"][number]["said"] = [["user", "Do it"]];
@@ -119,8 +119,8 @@ async function live(world: World, dies: (file: SwitchFile) => boolean = () => fa
       turnsWaiting: () => alive(() => []),
       giveBackAccounts: () => alive(() => undefined),
     } as unknown as SwitchParts["accounts"],
-    takeQuestions: (work: Work, id) =>
-      alive(() => void world.questions.set(id, work.questions.length)),
+    takeQuestions: (_work, id, set) => alive(() => void world.questions.set(id, set)),
+    giveBackQuestions: () => alive(() => undefined),
     takeGoal: () => alive(() => false),
     followGoal: () => alive(() => undefined),
     pauseGoals: () => alive(() => undefined),
@@ -128,15 +128,39 @@ async function live(world: World, dies: (file: SwitchFile) => boolean = () => fa
   };
   const paseo = {
     agents: {
-      list: async () => ({ entries: [], pageInfo: { hasMore: false } }),
+      list: async () => ({
+        entries: [...world.host.records.values()].map(({ id, labels, metadata }) => ({
+          agent: {
+            id,
+            labels,
+            metadata,
+            status: world.unfinished.has(id) && world.host.open.has(id) ? "running" : "idle",
+          },
+        })),
+        pageInfo: { hasMore: false },
+      }),
       ref: (agentId: string) => ({
+        id: agentId,
         status: world.unfinished.has(agentId) ? "running" : "idle",
         timeline: {
           refetch: async () => ({
-            entries: [{ item: { type: "user_message", text: world.unfinished.get(agentId) } }],
+            // After the history it came with.
+            entries: (world.unfinished.get(agentId) ?? []).map((item, i) => ({
+              item,
+              seqEnd: 100 + i,
+            })),
           }),
         },
-        queue: { list: async () => ({ items: world.queues.get(agentId) ?? [] }) },
+        queue: {
+          list: async () => ({ items: [...(world.queues.get(agentId) ?? [])] }),
+          withdraw: async (id: string) => {
+            const items = world.queues.get(agentId) ?? [];
+            world.queues.set(
+              agentId,
+              items.filter((item) => item.id !== id),
+            );
+          },
+        },
         send: (words: string, { messageId }: { messageId: string }) =>
           alive(() => {
             expect(world.isGone).toBe(true);
@@ -176,13 +200,13 @@ async function reached(switcher: Switcher, stage: Stage): Promise<SwitchState> {
 }
 
 function expectAllGoesOn(world: World): void {
-  expect(world.texts(QUEUED)).toEqual(["First", "Second", "[Wake missed]\n\nLook."]);
+  expect(world.texts(QUEUED)).toEqual(["First", "Second"]);
   expect(world.texts(PARENT)).toEqual([`[Tests] Report of chat ${CHILD}: green`]);
   expect([...world.resumed.keys()]).toEqual([`one-${agentIdOf(CHILD)}`]);
   expect(world.host.followed).toContain(`${agentIdOf(PARENT)} ${agentIdOf(CHILD)}`);
   expect([...world.host.schedules.values()]).toEqual(["active", "active"]);
-  // The one missed went with its chat's other messages, so its schedule waits for the next.
-  expect([...world.host.nextRuns.values()]).toEqual([undefined, AT + 60_000]);
+  // The one missed is due at once: it runs as soon as its chat is at rest.
+  expect([...world.host.nextRuns.values()]).toEqual([AT - 1, AT + 60_000]);
 }
 
 test("one gesture moves the work: each message once, in order, and only once a1pa is gone", async () => {
@@ -266,27 +290,125 @@ test("what an agent left running is asked about, and cancelling leaves a1pa at w
   expect(world.sent.size).toBe(0);
 });
 
-test("going back stops what came here, and tells a1pa what it must not do again", async () => {
+test("the answers given to a call of ask wait here for the last one, as they did in a1pa", async () => {
   const world = new World();
+  const asked = (words: string, more: object) => ({
+    set: 1,
+    question: { text: words, choices: [{ label: "Blue" }, { label: "Gray" }] },
+    answered: false,
+    ...more,
+  });
+  const chat = world.a1pa.chats[2];
+  if (!chat) throw new Error("no chat");
+  chat.more = {
+    ...chat.more,
+    questions: [
+      asked("Color?", { answered: true, answer: { picked: [1] } }),
+      asked("Size?", {}),
+      // Both answered, the agent not told yet: it is, with the other messages.
+      { ...asked("Name?", { answered: true, answer: { own: "Ada" } }), set: 2 },
+    ],
+  };
+  const { switcher, paseo } = await live(world);
+  await switcher.start(paseo, []);
+  const { counts } = await reached(switcher, "done");
+  await switcher.settled();
+  expect(counts).toContainEqual({ what: "questions", there: 2, here: 2 });
+  const [set] = world.questions.values();
+  expect(set?.questions.map(({ answer }) => answer)).toEqual([
+    { kind: "picked", choices: [1] },
+    null,
+  ]);
+  const [told, ...rest] = world.texts(QUEUED);
+  expect(told).toContain("Ada");
+  expect(rest).toEqual(["First", "Second"]);
+});
+
+const said = (id: string, words: string) => ({
+  type: "user_message",
+  clientMessageId: id,
+  text: words,
+});
+
+async function moved(world: World) {
   const { switcher, paseo } = await live(world);
   await switcher.start(paseo, []);
   await reached(switcher, "done");
   await switcher.settled();
-  // The child had only taken up its cut turn, with a new message of the user's behind it; the
-  // parent answers a report; the third did everything.
-  world.unfinished.set(agentIdOf(CHILD), [...world.resumed.values()][0] ?? "");
+  return { switcher, paseo };
+}
+
+/** The child had only taken up its cut turn; the parent met a limit on two messages. */
+function atWork(world: World): void {
+  const user = { sender: { kind: "user" } };
+  world.unfinished.set(agentIdOf(CHILD), [said("r", [...world.resumed.values()][0] ?? "")]);
   world.queues.set(agentIdOf(CHILD), [
-    { id: `a1pa-one-${CHILD}-0`, text: "Then this" },
-    { id: "mine", text: "And that" },
+    { id: `a1pa-one-${CHILD}-0`, text: "Then this", ...user },
+    { id: "mine", text: "And that", ...user },
   ]);
-  world.unfinished.set(agentIdOf(PARENT), "The child is done");
+  world.unfinished.set(agentIdOf(PARENT), [
+    said("1", "Answered before"),
+    { type: "assistant_message", text: "Yes" },
+    said("2", "The child is done"),
+    // It failed: neither was answered.
+    { type: "assistant_message", text: "Limit" },
+    { type: "assistant_message", text: "[System Error] Limit" },
+    said("3", "And tell me"),
+  ]);
+  world.host.open.add(agentIdOf(CHILD)).add(agentIdOf(PARENT));
+}
+
+function expectAllGivenBack({ back, host }: World): void {
+  expect(new Set(back?.wentOn)).toEqual(new Set([PARENT, QUEUED]));
+  expect(back?.toSend[CHILD]).toEqual(["And that"]);
+  expect(back?.toSend[PARENT]?.[0]).toContain("this:\n\nThe child is done\n\nAnd tell me\n");
+  expect([...host.schedules.values()]).toEqual(["paused", "paused"]);
+}
+
+test("going back stops what came here, and tells a1pa what it must not do again", async () => {
+  const world = new World();
+  const { switcher, paseo } = await moved(world);
+  atWork(world);
+  const [missed, later] = [...world.host.schedules.keys()];
+  // The first ran once, the second is running: that run is cut, so it is still to do.
+  world.host.progress.set(missed ?? "", { next: AT + 600_000, left: 2, begun: 1 });
+  world.host.progress.set(later ?? "", { next: null, left: 1, begun: 1, running: AT + 60_000 });
+  // A message sent as the parent's turn stops.
+  world.host.onStop = (agentId) => {
+    if (agentId !== agentIdOf(PARENT)) return;
+    world.unfinished.delete(agentId);
+    const late = { id: "late", text: "One more thing", sender: { kind: "user" } };
+    world.queues.set(agentId, [late]);
+  };
   await switcher.goBack(paseo);
   await reached(switcher, "idle");
   expect(world.isGone).toBe(false);
-  expect(new Set(world.back?.wentOn)).toEqual(new Set([PARENT, QUEUED]));
-  expect(world.back?.toSend).toEqual({
-    [PARENT]: [expect.stringContaining("The child is done")],
-    [CHILD]: ["And that"],
+  expectAllGivenBack(world);
+  expect(world.back?.toSend[PARENT]).toHaveLength(2);
+  expect(world.back?.toSend[PARENT]?.[1]).toBe("One more thing");
+  expect(world.back?.wakes).toEqual({
+    [QUEUED]: { missed: { next: AT + 600_000, left: 2, paused: false } },
+    dddddddddddddddd: { later: { next: AT + 60_000, left: 1, paused: false } },
   });
-  expect([...world.host.schedules.values()]).toEqual(["paused", "paused"]);
+});
+
+test.each([1, 2, 3, 4])("cut at its step %i, the way back still tells all of it", async (step) => {
+  const world = new World();
+  const before = await moved(world);
+  await before.switcher.stop();
+  atWork(world);
+  let steps = 0;
+  const first = await live(world, ({ stage, back }) => {
+    steps += stage === "returning" && back ? 1 : 0;
+    return steps === step;
+  });
+  await first.switcher.goBack(first.paseo).catch(() => undefined);
+  await first.switcher.settled();
+  // As the kill leaves Paseo: no turn is at work any more.
+  world.host.open.clear();
+
+  const { switcher, paseo } = await live(world);
+  await switcher.daemonStarted(paseo);
+  await reached(switcher, "idle");
+  expectAllGivenBack(world);
 });

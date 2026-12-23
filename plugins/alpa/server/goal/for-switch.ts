@@ -13,11 +13,13 @@ export interface GoalsForSwitch {
   /**
    * Gives a chat the goal it had, and starts no turn: the end of its next one is followed as any.
    * True when nothing at work or awaited will start that turn: the caller does, or calls
-   * `followGoal`. Until one of them happens the goal stays still, a restart included. Safe to run
-   * again: a goal already here is left as it stands, but one that `pauseGoals` gave back is taken
-   * anew, with its count of turns. One that was met meanwhile is gone, and would be set again.
+   * `followGoal`. Until one of them happens the goal stays still, a restart included.
+   *
+   * One move takes a goal once: called again with its `moveId`, one that was met or stopped since
+   * is not made again. The next move takes anew what `pauseGoals` gave back, with its count of
+   * turns. A goal the user set here is left as it stands.
    */
-  takeGoal(paseo: Paseo, agentId: string, goal: GoalToTake): Promise<boolean>;
+  takeGoal(paseo: Paseo, agentId: string, goal: GoalToTake, moveId: string): Promise<boolean>;
   /** For a chat at rest: a reviewer reads where it stands, and it goes on from there. */
   followGoal(paseo: Paseo, agentId: string): Promise<void>;
   /** Back to a1pa: these goals and the reviews of these chats send nothing more. */

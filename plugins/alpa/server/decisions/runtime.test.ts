@@ -9,7 +9,9 @@ import {
   type AutoRow,
   type DecisionsState,
 } from "../../shared/decisions/contracts.js";
+import { answerWords } from "../../shared/decisions/questions.js";
 import { pluginMessageId } from "../message-origin.js";
+import type { QuestionToTake } from "./for-switch.js";
 import { askInput } from "./prompt.js";
 import { DecisionsRuntime } from "./runtime.js";
 import { DecisionStore } from "./store.js";
@@ -483,17 +485,16 @@ test("an archived chat takes its questions with it, also when it left while the 
   await expect.poll(() => after.chat()).toBeUndefined();
 });
 
+function fromA1pa(text: string, more: Partial<QuestionToTake> = {}): QuestionToTake {
+  const choice = (label: string, recommended: boolean) => ({ label, detail: "", recommended });
+  const choices = [choice("Blue", false), choice("Green", true)];
+  const question = { text, context: "", choices, multiple: false, blocks: true };
+  return { question, answer: null, told: false, was: null, ...more };
+}
+
 test("questions brought from a1pa show once, and only what is written later replaces them", async () => {
   const { host, start } = createHost();
-  const choice = (label: string, recommended: boolean) => ({ label, detail: "", recommended });
-  const question = {
-    text: "Which color?",
-    context: "",
-    choices: [choice("Blue", false), choice("Green", true)],
-    multiple: false,
-    blocks: true,
-  };
-  const set = { id: "a1pa-1", askedAt: 100, questions: [question] };
+  const set = { id: "a1pa-1", askedAt: 100, next: null, questions: [fromA1pa("Which color?")] };
   // Said after the question, before the move.
   host.messages.push({ id: "before", at: 500 });
   const before = start(true);
@@ -521,4 +522,46 @@ test("questions brought from a1pa show once, and only what is written later repl
   host.messages.push({ id: "later", at: host.clock + 1 });
   await last.runtime.turnStarted(last.paseo, "chat");
   expect(last.open()).toEqual([]);
+});
+
+test("answers given in a1pa show with the question left, and leave with its answer", async () => {
+  const { host, start } = createHost();
+  const app = start();
+  await app.follow();
+  const questions = [
+    fromA1pa("Which color?", { answer: { kind: "picked", choices: [0] } }),
+    fromA1pa("Which font?", { answer: { kind: "picked", choices: [1] }, told: true }),
+    fromA1pa("Which size?", { answer: { kind: "own", text: "Large" }, was: "Small" }),
+    fromA1pa("Which name?"),
+  ];
+  await app.runtime.take("chat", "workspace", { id: "s", askedAt: 1, next: "Draw", questions });
+  const [set] = app.chat()!.sets;
+  expect(set!.open).toMatchObject([{ index: 3, question: { text: "Which name?" } }]);
+  const given = set!.given.map(({ question, answer }) => answerWords(question, answer));
+  expect(given).toEqual(["Blue", "Green", "Large"]);
+  await app.answer("Which name?", first);
+  expect(host.received.map(({ text }) => text)).toEqual([
+    "Answers to your questions:\n\n1. Which color?\nBlue\n\n2. Which size?\nIn my own words: Large (my answer changes: it was Small)\n\n3. Which name?\nGreen",
+  ]);
+  expect(app.chat()).toBeUndefined();
+
+  const unreadable = [
+    fromA1pa("Which color?", { answer: { kind: "picked", choices: [] } }),
+    fromA1pa("Which name?"),
+  ];
+  const other = { id: "t", askedAt: 1, next: null, questions: unreadable };
+  await expect(app.runtime.take("chat", "workspace", other)).rejects.toThrow();
+  expect(app.chat()).toBeUndefined();
+});
+
+test("back to a1pa, its questions leave and those asked here stay", async () => {
+  const { start } = createHost();
+  const app = start();
+  await app.follow();
+  await app.ask({ questions: [NAME] });
+  const set = { askedAt: 1, next: null, questions: [fromA1pa("Which color?")] };
+  await app.runtime.take("chat", "workspace", { ...set, id: "first" });
+  await app.runtime.giveBack(["chat"]);
+  await app.runtime.take("chat", "workspace", { ...set, id: "second" });
+  expect(app.open().map(({ question }) => question.text)).toEqual(["Which name?", "Which color?"]);
 });

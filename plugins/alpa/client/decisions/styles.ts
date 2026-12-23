@@ -75,7 +75,7 @@ function createStyles(theme: Theme, compact: boolean) {
     muted,
     grow: { flex: 1, minWidth: 0 },
     noteText: { ...muted, flex: 1 },
-    hint: { ...muted, paddingHorizontal: 16 },
+    given: { gap: 4, paddingHorizontal: 16 },
     unsent: { ...center, flexWrap: "wrap", columnGap: 12, paddingHorizontal: 16 },
     tools: {
       ...center,

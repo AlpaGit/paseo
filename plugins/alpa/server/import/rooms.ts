@@ -114,6 +114,8 @@ interface Context {
   ledger: Ledger;
   host: Pick<ImportHost, "record">;
   rooms: ImportedRooms;
+  /** Its members and what each had read are taken as they stand now, with no new word too. */
+  isFinal: boolean;
   /** Where the room's file is made. */
   draft: string;
   /** The key of the project a folder of a1pa's is here, as rooms know it. */
@@ -124,10 +126,10 @@ interface Context {
 export async function importRoom(
   found: Conversation,
   source: string,
-  { ledger, host, rooms, draft, projectKeyOf }: Context,
+  { ledger, host, rooms, draft, projectKeyOf, isFinal }: Context,
 ): Promise<void> {
   const state = await stateOf(found, ledger, rooms);
-  if (state !== "new" && state !== "grown") return;
+  if (state !== "new" && state !== "grown" && !(isFinal && state === "here")) return;
   const id = agentIdOf(found.id);
   const written = await writeLog(source, draft, found);
   const members = await membersOf(found, written, host);
@@ -158,6 +160,7 @@ export async function importRoom(
       ),
     },
     { file: draft, size: written.size, before },
+    isFinal,
   );
   if (brought) await ledger.add({ ...known, whole: true });
 }

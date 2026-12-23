@@ -49,8 +49,8 @@ export const pendingSetSchema = z.object({
   id: z.string(),
   askedAt: z.number(),
   open: z.array(z.object({ index: z.number(), question: questionSchema })),
-  /** Answers given in this set, which leave together with its last one. */
-  answered: z.number(),
+  /** Those of this set that have an answer: it leaves with the last one. */
+  given: z.array(z.object({ question: questionSchema, answer: answerSchema })),
   next: z.string().nullable(),
 });
 export type PendingSet = z.infer<typeof pendingSetSchema>;

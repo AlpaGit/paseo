@@ -19,6 +19,8 @@ export const stageSchema = z.enum([
   "done",
   /** Going back to a1pa. */
   "returning",
+  /** The move stopped once a1pa had let go: it opens again, as it was. */
+  "reopening",
 ]);
 export type Stage = z.infer<typeof stageSchema>;
 
@@ -77,7 +79,16 @@ export type Leftover = z.infer<typeof leftoverSchema>;
 
 export const problemSchema = z.object({
   /** `other_build`: a1pa has to be started again first, on the version that is installed. */
-  kind: z.enum(["missing", "outdated", "other_build", "no_answer", "gap", "no_room", "failed"]),
+  kind: z.enum([
+    "missing",
+    "outdated",
+    "other_build",
+    "no_answer",
+    "gap",
+    "no_room",
+    "accounts_held",
+    "failed",
+  ]),
   detail: z.string(),
   /** Of `no_room`, in bytes. */
   room: z.object({ disk: z.string(), needed: z.number(), free: z.number() }).optional(),

@@ -62,7 +62,7 @@ import { PluginActionsMenu } from "./menus";
 import { updatePlugins, usePluginOperation, type PluginOperation } from "./operations";
 import { AuthorAvatar, PluginTile } from "./plugin-row";
 import { PluginScorecardTab, ScorecardGlanceCard } from "./plugin-scorecard";
-import { AuthorCard, DetailsCard } from "./plugin-sidebar";
+import { AuthorCard, buildDetailRows, DetailsCard } from "./plugin-sidebar";
 import { PluginUpdatesTab } from "./plugin-updates";
 import { PluginsOffAlert } from "./plugins-off-alert";
 import {
@@ -611,9 +611,11 @@ function UnlistedPluginView({
         </View>
       ) : null}
       {settings ? <PluginSettingsContent serverId={serverId} {...settings} /> : null}
-      <SettingsSection title={t("settings.plugins.gallery.sections.details")}>
-        <DetailsCard plugin={plugin} />
-      </SettingsSection>
+      {buildDetailRows({ plugin, t }).length > 0 ? (
+        <SettingsSection title={t("settings.plugins.gallery.sections.details")}>
+          <DetailsCard plugin={plugin} />
+        </SettingsSection>
+      ) : null}
     </View>
   );
 }

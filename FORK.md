@@ -283,7 +283,9 @@ quand les plugins sont coupés. Une fonction y a son dossier dans `server/`, `cl
   Code ni Codex ne disent si une question bloque une action irréversible, et le choix recommandé n'y est, au mieux,
   qu'un mot dans un libellé.
 - **Les questions restées sans réponse dans a1pa** entrent par `server/decisions/for-switch.ts`, une fois par jeu, sans
-  notification ni décision automatique. Seul un message écrit après leur arrivée les remplace.
+  notification ni décision automatique. Le jeu entre entier : les réponses déjà données se lisent sous la carte et
+  partent avec la dernière, sauf celles que l'agent avait lues. Seul un message écrit après leur arrivée les remplace, et
+  un retour à a1pa les retire.
 - `test/decisions/start.mjs` lance un démon où un faux Claude Code appelle vraiment `ask`
   (`test/decisions/README.md`).
 
@@ -508,8 +510,10 @@ Passer d'a1pa à Paseo d'un geste (Paramètres du plugin, ou « a1pa » dans la 
   Une copie sans la place est refusée, et une copie coupée ne laisse rien. Celles d'`agy` sont copiées et non liées : rien
   ne montre qu'il ne réécrit jamais un fichier déjà écrit. a1pa garde toutes les siennes.
 - **Une fois, dans l'ordre** : chaque message a son identifiant avant le premier envoi, et la file de Paseo ne prend un
-  identifiant connu qu'une fois. La file d'une conversation suit la reprise de son tour (`whenTurnTaken`). Un réveil manqué
-  pendant le passage part une fois : avec les autres messages si la conversation reprend, sinon par sa planification.
+  identifiant connu qu'une fois. La file d'une conversation suit la reprise de son tour (`whenTurnTaken`), puis viennent
+  ses réveils : un réveil dû pendant que l'agent travaille reste dû, et part une fois à la fin du tour, sans être compté
+  avant (`heartbeatWaits`).
+- **Un appel d'`ask` vient entier** : les réponses déjà données attendent ici la dernière, comme dans a1pa.
 - **Une conversation qui ne repart pas** ne retient pas les autres : cinq essais, puis elle est nommée sur l'écran de fin.
 - **Les agents se souviennent des outils d'a1pa** : une note courte, la même à chaque ouverture, donne les nouveaux noms
   (`NEW_NAMES`), et nos outils comme ceux de Paseo prennent un identifiant d'a1pa pour celui de l'agent (`ownAgentId`).
@@ -517,9 +521,15 @@ Passer d'a1pa à Paseo d'un geste (Paramètres du plugin, ou « a1pa » dans la 
 - **Les réglages** : règles générales, préréglages, skills, réponse automatique, comptes et bascule. Le thème et la langue
   sont à l'app : elle les prend au clic sur « Terminé », en se rechargeant, si rien n'y était choisi. Le reste est nommé
   sur l'écran de fin.
-- **Revenir** : ce qui travaille ici s'arrête, a1pa reprend et ne refait rien de ce que Paseo a fait. Un tour coupé ici et les
-  messages encore en attente ici lui sont donnés (`to_send`). Il n'a pas ce qui s'est dit ici : l'écran le dit avant.
-  Repasser ensuite réunit les deux suites, celle d'a1pa après celle d'ici.
+- **Un arrêt une fois a1pa parti** rouvre a1pa tel quel (étape `reopening`), et recommence tant qu'il n'est pas rouvert.
+- **Revenir** (`way-back.ts`) arrête ce qui vient d'a1pa, ce que ces agents ont lancé et les passages de ses tâches. Chaque
+  chose est écrite dans `switch.json` avant d'être retirée, puis cherchée de nouveau jusqu'au calme ; un message envoyé
+  pendant ce temps est rendu à a1pa, ou refusé. a1pa reçoit ce qui restait à demander, où en sont ses réveils et ses tâches,
+  et le nom du retour, qui lui évite d'en faire une part deux fois. Un passage coupé est à refaire. Lui seul ne peut pas
+  reprendre : `take-back` tapé à la main renvoie ici. Il n'a pas ce qui s'est dit ici : l'écran le dit avant. Repasser
+  ensuite réunit les deux suites, celle d'a1pa après celle d'ici.
+- **Durées**, sur 623 conversations et 870 000 messages inventés (296 Mo exportés) : 2 min 9 s de préparation, a1pa
+  utilisable (40 ms par commande en médiane), puis 7 s où il est fermé, et 1,1 Go sur le disque.
 - `tidy` ne range rien pendant le passage, ni avant le clic sur « Terminé ».
 
 ### `tidy`
@@ -564,7 +574,8 @@ Passer d'a1pa à Paseo d'un geste (Paramètres du plugin, ou « a1pa » dans la 
   limite ou une panne, il est repris par `accounts`. Au-delà de 10 minutes d'attente, le modèle suivant prend sa place ;
   le dernier attend tant que `accounts` compte le reprendre.
 - **Le passage depuis a1pa** entre par `server/goal/for-switch.ts` : un objectif pris reste immobile jusqu'au tour que
-  l'import relance, même après un redémarrage.
+  l'import relance, même après un redémarrage. Une bascule ne prend un objectif qu'une fois : atteint ou arrêté depuis,
+  il ne revient pas quand elle est réessayée.
 - **Rien ne tourne entre deux tours**, et seule la partie utile de l'historique est lue, directement dans `paseo.db`.
 - `test/goal/start.mjs` lance un démon où un faux Claude Code travaille et relit (`test/goal/README.md`).
 
@@ -589,8 +600,10 @@ Passer d'a1pa à Paseo d'un geste (Paramètres du plugin, ou « a1pa » dans la 
 | `packages/server/src/server/plugins/builtin/alpa-import.ts` (nouveau) et son appel dans `bootstrap.ts`                                                                         | Écrire un agent avec son passé et ses dates, le retirer, créer une planification en pause                                                                                    | Le SDK ne crée que des agents neufs, à la date du jour, avec une session ouverte                                                                                                                                                                      | Un import d'historique dans l'API des plugins                                                              |
 | `packages/server/src/server/plugins/builtin/alpa-open.ts` (nouveau), une ligne dans `agent/agent-loading.ts` et trois dans `session.ts`                                        | Prévenir le plugin avant la première ouverture d'un agent rangé ; lister les commandes `/` d'une conversation importée sans l'ouvrir                                         | Sans cela, la session de a1pa serait copiée dès qu'on regarde la conversation                                                                                                                                                                         | Un hook avant la reprise d'une session, qui puisse la changer                                              |
 | `alpa-open.ts` (`readToolAgentId`) et une ligne dans `agent/tools/paseo-tools.ts`                                                                                              | Les outils de Paseo acceptent un identifiant d'a1pa                                                                                                                          | Un agent venu d'a1pa ne connaît les autres que par lui                                                                                                                                                                                                |
+| `alpa-open.ts` (`heartbeatWaits`) et une condition dans `tick` de `schedule/service.ts`                                                                                        | Un réveil dû pendant que l'agent travaille attend la fin du tour                                                                                                             | Paseo refuse ce passage et le compte quand même, le dernier aussi                                                                                                                                                                                     |
+| `packages/app/src/plugins/gallery/plugin-page.tsx` et un `export` dans `plugin-sidebar.tsx`                                                                                    | Pas de cadre « Détails » vide sur la page d'un plugin intégré                                                                                                                | Rien à y dire, et la page est au cœur                                                                                                                                                                                                                 |
 | `packages/server/src/server/schedule/service.ts` (`resume`)                                                                                                                    | Reprendre une planification à une heure donnée                                                                                                                               | Sans cela, un réveil perdrait l'heure prévue dans a1pa                                                                                                                                                                                                |
-| `alpa-import.ts` (`resumeSchedule`, `pauseSchedule`, `followChild`, `stopTurn`, épingle de `place`)                                                                            | Remettre en marche, ou arrêter, ce qui vient d'a1pa ; qu'un enfant repris rende compte à son parent                                                                          | Le SDK ne s'abonne pas à un agent pour un autre                                                                                                                                                                                                       |
+| `alpa-import.ts` (`resumeSchedule`, `pauseSchedule`, `listSchedules`, `followChild`, `stopTurn`, `closeAgent`, épingle de `place`)                                             | Remettre en marche, ou arrêter, ce qui vient d'a1pa ; qu'un enfant repris rende compte à son parent                                                                          | Le SDK ne s'abonne pas à un agent pour un autre                                                                                                                                                                                                       |
 | `copySession` dans `agent/agent-sdk-types.ts`, `agent/provider-registry.ts`, `providers/claude/agent.ts` et `providers/codex-app-server-agent.ts`                              | Copier une session qu'aucun agent de Paseo n'a ouverte                                                                                                                       | `copyConversation` reprend d'abord l'original, donc y prend le verrou d'écriture de a1pa                                                                                                                                                              | La copie d'une session dans l'API des plugins                                                              |
 | `agent/agent-manager.ts`                                                                                                                                                       | `dispatchStoredAgentUpdated`, `runLifecycleMutation` et `archiveSnapshotUnlocked` ne sont plus privées                                                                       | Montrer aux apps un agent importé sans changer ses dates ; être seul avec lui pour le retirer ou le compléter                                                                                                                                         | Le premier point ci-dessus                                                                                 |
 | `packages/server/src/server/plugins/builtin/alpa-tidy.ts` (nouveau) et son appel dans `bootstrap.ts`                                                                           | Lire les fiches, archiver dans la file d'un agent, prêter `paseo.db`                                                                                                         | Juger une conversation et la ranger d'un trait, rendre sa place au disque par tranches                                                                                                                                                                | Une API de plugin pour archiver et supprimer un agent                                                      |

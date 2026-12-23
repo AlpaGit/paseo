@@ -25,6 +25,7 @@ export const fr: Record<keyof typeof en, string> = {
   problem_no_answer: "a1pa n'a pas répondu",
   problem_no_room:
     "Pas assez de place sur {{disk}} : il faut {{needed}} libres, il en reste {{free}}",
+  problem_accounts_held: "Des comptes n'ont pas pu être rendus à a1pa",
   problem_gap: "Il manquait quelque chose ici",
   problem_failed: "Le passage n'a pas abouti",
   row_preparing: "Passage : préparation",
@@ -33,6 +34,7 @@ export const fr: Record<keyof typeof en, string> = {
   row_checking: "Passage : vérification",
   row_starting: "Passage : reprise",
   row_returning: "Retour à a1pa",
+  row_reopening: "Retour à a1pa",
   row_done: "Passage terminé",
   row_idle: "Passer d'a1pa à Paseo",
   stage_preparing: "Tout vient ici",
@@ -40,6 +42,7 @@ export const fr: Record<keyof typeof en, string> = {
   stage_checking: "Les derniers changements arrivent",
   stage_starting: "Le travail reprend ici",
   stage_returning: "Le travail retourne à a1pa",
+  stage_reopening: "a1pa rouvre",
   hint_preparing: "Tu peux continuer dans a1pa.",
   hint_leaving: "Il ne commence plus rien, puis se ferme. Tes messages sont gardés.",
   hint_checking: "Tout est compté des deux côtés avant la reprise.",

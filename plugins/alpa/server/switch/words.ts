@@ -17,10 +17,10 @@ const CUT = `Your last turn was cut short when this conversation moved from a1pa
 const WAITING = `This conversation moved from a1pa to Paseo before you could answer the last message above: answer it now.`;
 
 /** Asked in a1pa of a turn that the way back cut here; `asked` is what it was answering. */
-export function cutHereWords(asked: string): string {
+export function cutHereWords(asked: readonly string[]): string {
   return `This conversation came back from Paseo to a1pa in the middle of a turn. It was answering this:
 
-${asked}
+${asked.join("\n\n")}
 
 Go on with it. What that turn started may have finished: check before you do anything twice.`;
 }

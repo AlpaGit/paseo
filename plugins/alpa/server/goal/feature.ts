@@ -63,9 +63,9 @@ export function contributeGoal(server: PluginServerContext): PluginCleanup {
   });
 
   const stopSwitch = provideForSwitch({
-    async takeGoal(paseo, agentId, given) {
+    async takeGoal(paseo, agentId, given, moveId) {
       await loaded;
-      return goals.take(paseo, agentId, given);
+      return goals.take(paseo, agentId, given, moveId);
     },
     async followGoal(paseo, agentId) {
       await loaded;

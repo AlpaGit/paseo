@@ -2,7 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { ExportRequest } from "./a1pa.js";
 import { headerSchema, type Kind } from "./format.js";
-import type { AgentRecord, ImportHost, ScheduleStatus } from "./host.js";
+import type { AgentRecord, ImportHost, ScheduleState, ScheduleStatus } from "./host.js";
 import { Importer } from "./importer.js";
 import { agentIdOf } from "./plan.js";
 import type { Entry } from "./timeline.js";
@@ -131,7 +131,10 @@ export class FakeHost implements ImportHost {
     this.meanwhile?.(agentId);
     return answer;
   };
-  isBusy = () => false;
+  /** Agents with a session here. */
+  readonly open = new Set<string>();
+  isBusy = (id: string) => this.open.has(id);
+  closeAgent = async (id: string) => void this.open.delete(id);
   hasSession = async () => false;
   copySession = async () => null;
   startSegment = async () => undefined;
@@ -156,7 +159,22 @@ export class FakeHost implements ImportHost {
   readonly followed: string[] = [];
   followChild = async (parent: string, child: string) =>
     void this.followed.push(`${parent} ${child}`);
-  stopTurn = async () => undefined;
+  readonly stopped: string[] = [];
+  /** What happens as a turn is stopped. */
+  onStop: ((agentId: string) => void) | null = null;
+  stopTurn = async (id: string) => {
+    this.stopped.push(id);
+    this.onStop?.(id);
+  };
+  setHeartbeatHold = () => () => undefined;
+  /** Where a schedule stands, beside its status. */
+  readonly progress = new Map<string, Partial<ScheduleState>>();
+  listSchedules = async (): Promise<ScheduleState[]> =>
+    [...this.schedules].map(([id, status]) => {
+      const state = { id, agentId: null, left: null, begun: 0, running: null, agents: [] };
+      const next = status === "active" ? (this.nextRuns.get(id) ?? null) : null;
+      return Object.assign(state, { next }, this.progress.get(id), { status });
+    });
   setAgentIdReader = () => () => undefined;
   /** When each was asked to run next. */
   readonly nextRuns = new Map<string, number | undefined>();

@@ -41,6 +41,22 @@ export interface AgentRecord {
 export type Cadence = { type: "cron"; expression: string } | { type: "every"; everyMs: number };
 export type ScheduleStatus = "active" | "paused" | "completed";
 
+export interface ScheduleState {
+  id: string;
+  status: ScheduleStatus;
+  /** The agent it wakes; null for one that makes its own. */
+  agentId: string | null;
+  next: number | null;
+  /** The runs left, the one at work included; null for no end by their number. */
+  left: number | null;
+  /** How many runs began. */
+  begun: number;
+  /** When the run at work was due; null when none is. */
+  running: number | null;
+  /** The agents its runs made. */
+  agents: string[];
+}
+
 export interface ImportHost {
   place(input: {
     workspaceId: string;
@@ -109,6 +125,11 @@ export interface ImportHost {
   /** At its own next time, or at `at` (ms): one already past runs once, at once. */
   resumeSchedule(id: string, at?: number): Promise<void>;
   pauseSchedule(id: string): Promise<void>;
+  listSchedules(): Promise<ScheduleState[]>;
+  /** While `holds` says so, an agent's due heartbeat stays due, and is not counted. */
+  setHeartbeatHold(holds: (agentId: string) => boolean): () => void;
+  /** Its session ends; a message opens it again. */
+  closeAgent(agentId: string): Promise<void>;
   removeSchedule(id: string): Promise<void>;
   /** The parent hears how the work its child is about to take up ends. */
   followChild(parentAgentId: string, childAgentId: string): Promise<void>;

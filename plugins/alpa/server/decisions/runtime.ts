@@ -6,6 +6,7 @@ import type {
 } from "@getpaseo/plugin/server";
 import type { z } from "zod";
 import {
+  answerSchema,
   AUTO_KEY,
   type Answer,
   type AutoRow,
@@ -17,10 +18,10 @@ import { answerFits, answerWords, recommendedAnswer } from "../../shared/decisio
 import { isWrittenByUser, pluginMessageId } from "../message-origin.js";
 import { questionClosed } from "./blocking.js";
 import { enqueue, steer } from "./delivery.js";
-import type { QuestionsToTake } from "./for-switch.js";
+import type { QuestionsToTake, QuestionToTake } from "./for-switch.js";
 import {
   answersMessage,
-  arranged,
+  arrange,
   askResult,
   nextMessage,
   NOTHING_ASKED,
@@ -103,7 +104,7 @@ export class DecisionsRuntime {
     const set: StoredSet = {
       id: randomUUID(),
       askedAt: this.deps.now(),
-      questions: open.map((question) => ({ question, answer: null, dismissed: false })),
+      questions: open.map((question) => asking(question)),
       next,
     };
     const chat = this.chat(agent.id);
@@ -126,23 +127,30 @@ export class DecisionsRuntime {
   async take(
     agentId: string,
     workspaceId: string | null,
-    { id, askedAt, questions }: QuestionsToTake,
+    { id, askedAt, next, questions }: QuestionsToTake,
   ): Promise<void> {
     await this.ready;
     const { data } = this.deps.store;
     if (!data.taken.includes(id)) {
+      const asked = questions.map(takenQuestion);
+      if (!asked.some(isOpen)) throw new Error("These questions wait for no answer");
       data.taken.push(id);
       const chat = this.chat(agentId);
       chat.workspaceId = workspaceId;
-      const asked = questions.map((question) => ({
-        question: arranged(question),
-        answer: null,
-        dismissed: false,
-      }));
-      if (asked.length > 0)
-        chat.sets.push({ id, askedAt, takenAt: this.deps.now(), questions: asked, next: null });
+      chat.sets.push({ id, askedAt, takenAt: this.deps.now(), questions: asked, next });
     }
     // Written again when known: the write before may be what failed.
+    await this.changed();
+  }
+
+  /** See `DecisionsForSwitch`. */
+  async giveBack(agentIds: readonly string[]): Promise<void> {
+    await this.ready;
+    const { chats } = this.deps.store.data;
+    for (const agentId of agentIds) {
+      const chat = chats[agentId];
+      if (chat) chat.sets = chat.sets.filter((set) => set.takenAt === undefined);
+    }
     await this.changed();
   }
 
@@ -294,7 +302,9 @@ export class DecisionsRuntime {
     if (!chat || replaced.length === 0) return;
     // A question already answered in part keeps its answers until the last one.
     for (const set of replaced) set.next = null;
-    chat.sets = chat.sets.filter((set) => !replaced.includes(set) || set.questions.some(hasAnswer));
+    chat.sets = chat.sets.filter(
+      (set) => !replaced.includes(set) || untold(set.questions).length > 0,
+    );
     await this.changed();
   }
 
@@ -341,14 +351,10 @@ export class DecisionsRuntime {
   private async settle(paseo: Paseo, agentId: string): Promise<void> {
     const sets = this.sets(agentId);
     const done = sets.filter((set) => !set.questions.some(isOpen));
-    const given = done.flatMap((set) =>
-      set.questions.flatMap(({ question, answer }): GivenAnswer[] =>
-        answer ? [{ question, answer }] : [],
-      ),
-    );
+    const given = done.flatMap((set) => untold(set.questions));
     if (given.length > 0) this.post(agentId, answersMessage(given));
     for (const set of done) {
-      const answered = set.questions.some(hasAnswer);
+      const answered = untold(set.questions).length > 0;
       set.questions = [];
       if (answered) set.next = null;
     }
@@ -485,7 +491,9 @@ export class DecisionsRuntime {
             id: set.id,
             askedAt: set.askedAt,
             next: set.next,
-            answered: set.questions.filter(hasAnswer).length,
+            given: set.questions.flatMap(({ question, answer }) =>
+              answer ? [{ question, answer }] : [],
+            ),
             open: set.questions.flatMap((asked, index) =>
               isOpen(asked) ? [{ index, question: asked.question }] : [],
             ),
@@ -500,8 +508,34 @@ function isOpen(asked: Asked): boolean {
   return asked.answer === null && !asked.dismissed;
 }
 
-function hasAnswer(asked: Asked): boolean {
-  return asked.answer !== null;
+function asking(question: Question): Asked {
+  return { question, answer: null, dismissed: false, told: false, was: null };
+}
+
+/** The answers the agent has not read. */
+function untold(questions: readonly Asked[]): GivenAnswer[] {
+  return questions.flatMap(({ question, answer, told, was }) =>
+    answer && !told ? [{ question, answer, ...(was === null ? {} : { replaces: was }) }] : [],
+  );
+}
+
+/** A question of a1pa's as it is kept here: its choices in our order, and its answer with them. */
+function takenQuestion({ question: asked, answer: given, told, was }: QuestionToTake): Asked {
+  const { question, order } = arrange(asked);
+  // Checked here: one the store cannot read again would lose every other question with it.
+  const answer = answerSchema.nullable().parse(given);
+  if (answer && !answerFits(question, answer)) throw new Error("This question has no such choice");
+  if (answer?.kind === "picked")
+    answer.choices = answer.choices
+      .map((place) => order.indexOf(place))
+      .sort((left, right) => left - right);
+  return { ...asking(question), answer, told, was };
+}
+
+/** What answers given in a1pa tell the agent, when none is left to wait for; null for nothing. */
+export function answersText(questions: readonly QuestionToTake[]): string | null {
+  const given = untold(questions.map(takenQuestion));
+  return given.length > 0 ? answersMessage(given) : null;
 }
 
 /** What automatic decisions take: never a question that blocks, nor one without advice. */

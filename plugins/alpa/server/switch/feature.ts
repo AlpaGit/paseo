@@ -19,7 +19,7 @@ import {
 import { accountsForSwitch, whenTurnTaken } from "../accounts/for-switch.js";
 import { alpaHost } from "../accounts/host.js";
 import { resolveHome } from "../accounts/store.js";
-import { takeQuestions } from "../decisions/for-switch.js";
+import { giveBackQuestions, takeQuestions } from "../decisions/for-switch.js";
 import { followGoal, pauseGoals, takeGoal } from "../goal/for-switch.js";
 import { theImporter } from "../import/for-tidy.js";
 import { findImportHost, importHost } from "../import/host.js";
@@ -29,6 +29,7 @@ import { whenDaemonStarts } from "../start.js";
 import { ownAgentId } from "./a1pa-ids.js";
 import { a1paApp } from "./a1pa-app.js";
 import { shareSwitch } from "./for-tidy.js";
+import { closeTo, isReturning } from "./gate.js";
 import { SwitchJournal } from "./journal.js";
 import { appSettingsOf, carrySettings, type SettingWriter } from "./settings.js";
 import { Switcher } from "./switcher.js";
@@ -55,38 +56,42 @@ function showWords({ ALPA_SHOW: words }: NodeJS.ProcessEnv): string[] {
 export function contributeSwitch(server: PluginServerContext): PluginCleanup {
   const { env } = process;
   const home = resolveHome(env);
-  const ready = SwitchJournal.open(home).then(
-    (journal) =>
-      new Switcher({
-        journal,
-        importer: theImporter(),
-        host: importHost,
-        a1pa: a1paApp(env, showWords(env)),
-        parts: () => ({
-          accounts: accountsForSwitch(),
-          takeQuestions: ({ agentId, workspaceId, questions }, id, askedAt) =>
-            takeQuestions(agentId, workspaceId, { id, askedAt, questions }),
-          takeGoal: async (paseo, { agentId, goal }) =>
-            goal ? takeGoal(paseo, agentId, goal) : false,
-          followGoal,
-          pauseGoals,
-          carrySettings: async (paseo, header) =>
-            carrySettings(paseo, header, {
-              home,
-              catalog: await readCatalog(paseo),
-              write: writeSetting,
-            }),
-        }),
-        catalog: readCatalog,
-        projectKeyOf,
-        requireRoom: (needs) => requireRoom(needs),
-        home,
-        now: Date.now,
-        newId: () => randomBytes(4).toString("hex"),
-        wait: (ms, signal) =>
-          setTimeout(ms, undefined, { signal, ref: false }).catch(() => undefined),
+  let current: Switcher | null = null;
+  const ready = SwitchJournal.open(home).then((journal) => {
+    // Cut on the way back: what came from a1pa stays closed until it is there.
+    closeTo(journal.data.stage === "returning" ? (journal.data.back?.agents ?? []) : []);
+    current = new Switcher({
+      journal,
+      importer: theImporter(),
+      host: importHost,
+      a1pa: a1paApp(env, showWords(env)),
+      parts: () => ({
+        accounts: accountsForSwitch(),
+        takeQuestions: ({ agentId, workspaceId }, id, { next, questions }, askedAt) =>
+          takeQuestions(agentId, workspaceId, { id, askedAt, next, questions }),
+        giveBackQuestions,
+        takeGoal: async (paseo, { agentId, goal }, moveId) =>
+          goal ? takeGoal(paseo, agentId, goal, moveId) : false,
+        followGoal,
+        pauseGoals,
+        carrySettings: async (paseo, header) =>
+          carrySettings(paseo, header, {
+            home,
+            catalog: await readCatalog(paseo),
+            write: writeSetting,
+          }),
       }),
-  );
+      catalog: readCatalog,
+      projectKeyOf,
+      requireRoom: (needs) => requireRoom(needs),
+      home,
+      now: Date.now,
+      newId: () => randomBytes(4).toString("hex"),
+      wait: (ms, signal) =>
+        setTimeout(ms, undefined, { signal, ref: false }).catch(() => undefined),
+    });
+    return current;
+  });
   // Every entry point awaits it and reports its failure.
   ready.catch((error: unknown) => console.warn("[switch] its journal does not read", error));
 
@@ -94,6 +99,9 @@ export function contributeSwitch(server: PluginServerContext): PluginCleanup {
     shareSwitch(ready),
     whenTurnTaken(async ({ agentId }) => (await ready).turnTaken(agentId)),
     findImportHost()?.setAgentIdReader(ownAgentId),
+    findImportHost()?.setHeartbeatHold(
+      (agentId) => isReturning(agentId) || current?.isFirstWorkComing(agentId) === true,
+    ),
     whenDaemonStarts((paseo) => {
       ready
         .then((switcher) => switcher.daemonStarted(paseo))

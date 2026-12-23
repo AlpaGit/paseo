@@ -446,15 +446,15 @@ test("a goal brought from a1pa waits for the turn that goes on, a restart includ
   await host.userWrites("Ship it");
   await host.turnEnds([edit("a.ts")]);
   const goal = { objective: "Ship it", state: "on", reason: null } as const;
-  expect(await takeGoal(host.paseo, host.agent.id, goal)).toBe(true);
+  expect(await takeGoal(host.paseo, host.agent.id, goal, "move")).toBe(true);
   await host.call("goal.limit", { maxTurns: 9 });
   await host.start();
-  expect(await takeGoal(host.paseo, host.agent.id, goal)).toBe(true);
+  expect(await takeGoal(host.paseo, host.agent.id, goal, "move")).toBe(true);
   expect(host.goal()).toMatchObject({ step: "waiting", maxTurns: 9 });
   expect([...host.received, ...host.reviewers]).toEqual([]);
 
   await host.userWrites("Go on");
-  expect(await takeGoal(host.paseo, host.agent.id, goal)).toBe(false);
+  expect(await takeGoal(host.paseo, host.agent.id, goal, "move")).toBe(false);
   await host.turnEnds();
   await host.reviewerEnds(more);
   await until(() => expect(host.received).toHaveLength(1));
@@ -463,9 +463,32 @@ test("a goal brought from a1pa waits for the turn that goes on, a restart includ
   await pauseGoals([host.agent.id]);
   await host.turnEnds();
   expect(host.goal()).toMatchObject({ state: "paused" });
-  expect(await takeGoal(host.paseo, host.agent.id, { ...goal, objective: "Ship 2" })).toBe(true);
+  const next = { ...goal, objective: "Ship 2" };
+  expect(await takeGoal(host.paseo, host.agent.id, next, "again")).toBe(true);
   expect(host.goal()).toMatchObject({ state: "on", objective: "Ship 2", turns: 1 });
   await followGoal(host.paseo, host.agent.id);
   expect((await host.reviewer()).prompt).toContain("Ship 2");
   expect(host.received).toHaveLength(1);
+});
+
+test("a goal brought from a1pa that is met or stopped is not made again by the same move", async () => {
+  await host.start();
+  await host.userWrites("Ship it");
+  await host.turnEnds([edit("a.ts")]);
+  const goal = { objective: "Ship it", state: "on", reason: null } as const;
+  const take = (move: string) => takeGoal(host.paseo, host.agent.id, goal, move);
+  await take("first");
+  await host.userWrites("Go on");
+  await host.turnEnds();
+  await host.reviewerEnds({ verdict: "done", reason: "42 passed" });
+  // Told once it is on the disk, which the restart reads.
+  await until(() => expect(host.notified).toHaveLength(1));
+  await host.start();
+  expect(await take("first")).toBe(false);
+  expect(host.goal()).toBeUndefined();
+
+  expect(await take("second")).toBe(true);
+  await host.call("goal.stop", {});
+  expect(await take("second")).toBe(false);
+  expect(host.goal()).toBeUndefined();
 });

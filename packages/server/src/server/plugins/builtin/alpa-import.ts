@@ -10,7 +10,7 @@ import type { ScheduleService } from "../../schedule/service.js";
 import type { WorkspaceProvisioningService } from "../../session/workspace-provisioning/workspace-provisioning-service.js";
 import type { ProjectRegistry, WorkspaceRegistry } from "../../workspace-registry.js";
 import type { ScheduleCadence, ScheduleTarget } from "@getpaseo/protocol/schedule/types";
-import { setAgentIdReader, setBeforeStoredAgentOpens } from "./alpa-open.js";
+import { setAgentIdReader, setBeforeStoredAgentOpens, setHeartbeatHold } from "./alpa-open.js";
 
 /**
  * Our fork's seam for `plugins/alpa`, which runs in this process: chats written with their past,
@@ -59,8 +59,14 @@ interface PausedScheduleRequest {
 export function exposeImportHost(deps: ImportHostDeps): void {
   const { agentManager, agentStorage, timeline, projectRegistry, workspaceRegistry } = deps;
 
+  /** The project each folder was found to be in: finding it runs git, for hundreds of chats. */
+  const projectsByFolder = new Map<string, string>();
+
   /** The project of a folder, and whether this call made it. */
   async function projectFor(project: { folder: string; name: string }) {
+    const known = projectsByFolder.get(project.folder);
+    if (known !== undefined && (await projectRegistry.get(known)))
+      return { projectId: known, created: false };
     const before = new Set((await projectRegistry.list()).map(({ projectId }) => projectId));
     const record = await deps.workspaceProvisioning.findOrCreateProjectForDirectory(project.folder);
     const created = !before.has(record.projectId);
@@ -70,13 +76,14 @@ export function exposeImportHost(deps: ImportHostDeps): void {
         customName: project.name,
       }));
     }
+    projectsByFolder.set(project.folder, record.projectId);
     return { projectId: record.projectId, created };
   }
 
   async function place(input: PlaceRequest) {
     const { workspaceId, title, cwd } = input;
-    const project = cwd && input.project ? await projectFor(input.project) : null;
     const existing = await workspaceRegistry.get(workspaceId);
+    const project = !existing && cwd && input.project ? await projectFor(input.project) : null;
     const workspace =
       existing ??
       (cwd
@@ -90,13 +97,13 @@ export function exposeImportHost(deps: ImportHostDeps): void {
             workspaceId,
             title,
           }));
-    await workspaceRegistry.update(workspaceId, (current) => ({
-      ...current,
-      createdAt: input.createdAt,
-      updatedAt: input.updatedAt,
-      archivedAt: input.archivedAt,
-      pinnedAt: input.pinnedAt,
-    }));
+    const { createdAt, updatedAt, archivedAt, pinnedAt } = input;
+    const dates = { createdAt, updatedAt, archivedAt, pinnedAt };
+    const isAsAsked = (Object.keys(dates) as (keyof typeof dates)[]).every(
+      (date) => (workspace[date] ?? null) === dates[date],
+    );
+    if (!isAsAsked)
+      await workspaceRegistry.update(workspaceId, (current) => ({ ...current, ...dates }));
     return {
       cwd: workspace.cwd,
       createdProjectId: project?.created ? project.projectId : null,
@@ -280,6 +287,28 @@ export function exposeImportHost(deps: ImportHostDeps): void {
     resumeSchedule: async (id: string, at?: number) =>
       void (await deps.scheduleService.resume(id, at === undefined ? undefined : new Date(at))),
     pauseSchedule: async (id: string) => void (await deps.scheduleService.pause(id)),
+    /** Where every schedule stands: what the way back to a1pa tells it. */
+    listSchedules: async () =>
+      (await deps.scheduleService.list()).map(
+        ({ id, status, target, nextRunAt, maxRuns, runs }) => {
+          const running = runs.find((run) => run.status === "running");
+          const ended = runs.length - (running ? 1 : 0);
+          return {
+            id,
+            status,
+            agentId: target.type === "agent" ? target.agentId : null,
+            next: nextRunAt === null ? null : Date.parse(nextRunAt),
+            left: maxRuns === null ? null : Math.max(0, maxRuns - ended),
+            begun: runs.length,
+            /** When the run at work was due. */
+            running: running ? Date.parse(running.scheduledFor) : null,
+            agents: runs.flatMap((run) => (run.agentId ? [run.agentId] : [])),
+          };
+        },
+      ),
+    /** While `holds` says so, an agent's due heartbeat stays due. */
+    setHeartbeatHold,
+    closeAgent: (agentId: string) => agentManager.closeAgent(agentId),
     /** The parent hears how the work its child is about to take up ends. */
     followChild: async (parentAgentId: string, childAgentId: string) =>
       void (await deps.agentSubscriptions.subscribe({

@@ -927,6 +927,40 @@ describe("ScheduleService", () => {
     expect(manager.listAgentBackgroundWork(agent.id)).toEqual([]);
   });
 
+  test("a heartbeat due while its agent works waits for it, then runs once, its last run too", async () => {
+    const logger = createTestLogger();
+    const manager = new AgentManager({ logger, clients: createTestAgentClients() });
+    const agent = await manager.createAgent({ provider: "claude", cwd: tempDir }, undefined, {
+      workspaceId: undefined,
+    });
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger,
+      agentManager: manager,
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      runner: async () => ({ agentId: agent.id, output: "ok" }),
+    });
+    const created = await service.create({
+      prompt: "Look at the CI",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "agent", agentId: agent.id },
+      maxRuns: 1,
+    });
+    const inFlight = vi.spyOn(manager, "hasInFlightRun").mockReturnValue(true);
+    now = new Date("2026-01-01T00:03:30.000Z");
+    await service.tick();
+    await service.tick();
+    expect(await service.inspect(created.id)).toMatchObject({ status: "active", runs: [] });
+
+    inFlight.mockReturnValue(false);
+    await service.tick();
+    const { status, runs } = await service.inspect(created.id);
+    expect(status).toBe("completed");
+    expect(runs).toMatchObject([{ status: "succeeded" }]);
+  });
+
   test("completes schedules when max runs is reached", async () => {
     const service = createScheduleService({
       paseoHome: tempDir,

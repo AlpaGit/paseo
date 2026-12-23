@@ -57,12 +57,15 @@ const fileSchema = z.object({
   version: z.literal(1),
   goals: z.record(z.string(), goalSchema),
   reviews: z.record(z.string(), reviewSchema),
+  /** The goals a move from a1pa brought, as `<move>/<agent>`: kept once they are met or stopped. */
+  taken: z.array(z.string()).default([]),
 });
 
 /** What is at work, by chat: a goal that is met and a review that is over leave the file. */
 export class GoalStore {
   goals: Record<string, Goal> = {};
   reviews: Record<string, PendingReview> = {};
+  taken: string[] = [];
   private readonly directory: string;
   private writing: Promise<void> = Promise.resolve();
   private pending: Promise<void> | null = null;
@@ -80,9 +83,10 @@ export class GoalStore {
       if (error instanceof Error && "code" in error && error.code === "ENOENT") return;
       throw error;
     }
-    const { goals, reviews } = fileSchema.parse(JSON.parse(text));
+    const { goals, reviews, taken } = fileSchema.parse(JSON.parse(text));
     this.goals = goals;
     this.reviews = reviews;
+    this.taken = taken;
   }
 
   /** Writes what is in memory. Writes run one at a time, and those that pile up become one. */
@@ -90,8 +94,8 @@ export class GoalStore {
     if (this.isClosed) return this.writing;
     this.pending ??= this.writing.then(() => {
       this.pending = null;
-      const { goals, reviews } = this;
-      return writeWhole(this.file(), JSON.stringify({ version: 1, goals, reviews }));
+      const { goals, reviews, taken } = this;
+      return writeWhole(this.file(), JSON.stringify({ version: 1, goals, reviews, taken }));
     });
     this.writing = this.pending.catch(() => undefined);
     return this.pending;

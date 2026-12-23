@@ -16,7 +16,9 @@ import {
 } from "../../shared/switch/contracts.js";
 import { useAct } from "./act.js";
 import { takeAppSettings } from "./app-settings.js";
+import { MainAction } from "./main-action.js";
 import { messages } from "./messages.js";
+import type { Theme } from "./styles.js";
 
 /** What only the user can finish, before what has no place here. */
 const NEEDS_THE_USER: ReadonlySet<Leftover["kind"]> = new Set([
@@ -26,7 +28,12 @@ const NEEDS_THE_USER: ReadonlySet<Leftover["kind"]> = new Set([
   "not_started",
 ]);
 
-export function Done({ state }: { state: SwitchState }) {
+interface Look {
+  theme: Theme;
+  compact: boolean;
+}
+
+export function Done({ state, ...look }: Look & { state: SwitchState }) {
   const { t, locale } = useTranslation(messages);
   const number = new Intl.NumberFormat(locale);
   const { counts, goesOn, waiting, leftovers, seen } = state;
@@ -47,7 +54,7 @@ export function Done({ state }: { state: SwitchState }) {
           {seen ? (
             <SettingsRow label={t("allHere")} hint={came.join(", ")} />
           ) : (
-            <Unseen came={came.join(", ")} />
+            <Unseen came={came.join(", ")} {...look} />
           )}
           {goesOn > 0 ? (
             <SettingsRow
@@ -64,7 +71,7 @@ export function Done({ state }: { state: SwitchState }) {
   );
 }
 
-function Unseen({ came }: { came: string }) {
+function Unseen({ came, ...look }: Look & { came: string }) {
   const { t } = useTranslation(messages);
   const act = useAct();
   const see = useRpc(seeSwitch);
@@ -78,7 +85,13 @@ function Unseen({ came }: { came: string }) {
     [act, see, settings],
   );
   return (
-    <SettingsAction label={t("allHere")} hint={came} actionLabel={t("seen")} onPress={onSeen} />
+    <MainAction
+      {...look}
+      label={t("allHere")}
+      hint={came}
+      actionLabel={t("seen")}
+      onPress={onSeen}
+    />
   );
 }
 

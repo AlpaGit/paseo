@@ -78,8 +78,8 @@ const IDLE: Run = {
   interrupted: false,
 };
 
-/** What a message takes in `paseo.db`, over rather than under: its words, then its row and index. */
-const PAGE_BYTES = 3_000;
+/** What a message takes in `paseo.db`, over rather than under: 1,200 as measured. */
+const PAGE_BYTES = 2_000;
 
 interface ImporterDeps {
   host(): ImportHost;
@@ -297,14 +297,21 @@ export class Importer {
     return this.continued(await this.ledger);
   }
 
-  /** The agents that came from a1pa, and the schedules. */
-  async agentIds(): Promise<string[]> {
-    return (await this.ledger).chatIds().map(agentIdOf);
+  /** The chats that came from a1pa, by their ids there, and where the history of each ended then. */
+  async chats(): Promise<Map<string, number>> {
+    const ledger = await this.ledger;
+    return new Map(ledger.chatIds().map((id) => [id, ledger.chat(id)?.seq ?? 0]));
   }
 
-  async scheduleIds(): Promise<string[]> {
+  /** The schedules that came from a1pa, by the key of what each was there. */
+  async schedules(): Promise<Map<string, string>> {
     const ledger = await this.ledger;
-    return ledger.timerKeys().flatMap((key) => ledger.schedule(key) ?? []);
+    return new Map(
+      ledger.timerKeys().flatMap((key) => {
+        const id = ledger.schedule(key);
+        return id ? [[id, key] as const] : [];
+      }),
+    );
   }
 
   async undo(): Promise<void> {
@@ -417,7 +424,11 @@ export class Importer {
         const timers = planTimers(header, plan, catalog, homedir());
         await importTimers(timers, ledger, this.deps.host());
       }
-      await this.keepRooms(ledger, folder, plan, { projectKeyOf, signal });
+      await this.keepRooms(ledger, folder, plan, {
+        projectKeyOf,
+        signal,
+        isFinal: move?.isFinal === true,
+      });
     } finally {
       await rm(folder, { recursive: true, force: true });
     }
@@ -761,7 +772,11 @@ export class Importer {
     ledger: Ledger,
     folder: string,
     plan: Plan,
-    { projectKeyOf, signal }: { projectKeyOf: ProjectKeyOf; signal: AbortSignal },
+    {
+      projectKeyOf,
+      signal,
+      isFinal,
+    }: { projectKeyOf: ProjectKeyOf; signal: AbortSignal; isFinal: boolean },
   ): Promise<void> {
     const kept = path.join(this.directory, "kept");
     await mkdir(kept, { recursive: true });
@@ -781,6 +796,7 @@ export class Importer {
         host: this.deps.host(),
         rooms,
         draft: path.join(this.directory, "room.jsonl"),
+        isFinal,
         projectKeyOf: (project) => {
           const inIt = plan.chats.filter(({ chat }) => chat.project === project);
           return projectKeyOf(inIt.map(({ chat }) => agentIdOf(chat.id)));

@@ -16,6 +16,7 @@ import {
   type PendingSet,
   type Question,
 } from "../../shared/decisions/contracts.js";
+import { answerWords } from "../../shared/decisions/questions.js";
 import { IconButton, TextButton } from "./button.js";
 import { messages } from "./messages.js";
 import { QuestionCard } from "./question-card.js";
@@ -116,7 +117,7 @@ export function DecisionCards({ chat, source, theme, layout }: DecisionCardsProp
           />
         </View>
       </QuestionCard>
-      {current.set.answered > 0 ? <Text style={styles.hint}>{t("together")}</Text> : null}
+      <Given set={current.set} theme={theme} compact={compact} />
       {chat.unsent ? <Unsent agentId={agentId} theme={theme} compact={compact} /> : null}
       <Shortcuts chat={chat} open={open} source={source} theme={theme} compact={compact} />
     </View>
@@ -139,6 +140,24 @@ function useRun(): (call: Promise<unknown>) => void {
 interface PartProps {
   theme: Theme;
   compact: boolean;
+}
+
+/** What the user answered in the same call: it leaves with the question that shows. */
+function Given({ set, ...rest }: PartProps & { set: PendingSet }) {
+  const { t } = useTranslation(messages);
+  const styles = useStyles(rest.theme, rest.compact);
+  if (set.given.length === 0) return null;
+  return (
+    <View style={styles.given}>
+      {set.given.map(({ question, answer }, index) => (
+        // oxlint-disable-next-line react/no-array-index-key
+        <Text key={`${index}/${question.text}`} numberOfLines={2} style={styles.muted}>
+          {question.text} <Text style={styles.text}>{answerWords(question, answer)}</Text>
+        </Text>
+      ))}
+      <Text style={styles.muted}>{t("together")}</Text>
+    </View>
+  );
 }
 
 function Pager({

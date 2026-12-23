@@ -1,27 +1,52 @@
 import type { Count, Leftover } from "../../shared/switch/contracts.js";
 import { DRAFT_KEY } from "../../shared/switch/contracts.js";
-import type { Question } from "../../shared/decisions/contracts.js";
+import type { Answer } from "../../shared/decisions/contracts.js";
+import { answersText } from "../decisions/for-switch.js";
 import type { Conversation, Header } from "../import/format.js";
 import type { AgentRecord, ImportHost } from "../import/host.js";
 import type { Ledger } from "../import/ledger.js";
 import { agentIdOf, workspaceIdOf, type Plan, type PlannedChat } from "../import/plan.js";
 import type { PlannedTimer } from "../import/timers.js";
-import type { Message, TimerToStart, Work } from "./journal.js";
+import type { Message, QuestionSet, TimerToStart, Work } from "./journal.js";
 import { resumeWords, withFiles } from "./words.js";
 
 /** The conversation a report comes from: `[Title] … chat <id> …`. */
 const SENDER = /\bchat ([0-9a-f]{16})\b/iu;
 
-function openQuestions({ questions }: Conversation): Question[] {
-  return questions
-    .filter(({ answered }) => !answered)
-    .map(({ question: { text, context, choices, multi, blocks } }) => ({
-      text,
-      context,
-      choices,
-      multiple: multi,
-      blocks,
-    }));
+type Asked = Conversation["questions"][number];
+
+function answerOf({ answer }: Asked): Answer | null {
+  if (!answer) return null;
+  if ("own" in answer) return { kind: "own", text: answer.own };
+  return answer.picked.length > 0 ? { kind: "picked", choices: answer.picked } : null;
+}
+
+/**
+ * The calls of `ask` a1pa still holds something of: a question with no answer, or answers that wait
+ * for the last one. A secret answer is not said: untold, it is asked again.
+ */
+function questionSets({ questions }: Conversation): QuestionSet[] {
+  const sets = new Map<number, QuestionSet>();
+  for (const asked of questions) {
+    // Its agent read it, and nothing says what it was.
+    if (asked.told && !asked.answer) continue;
+    const { text, context, choices, multi, blocks } = asked.question;
+    const set = sets.get(asked.set) ?? { set: asked.set, next: asked.next ?? null, questions: [] };
+    sets.set(asked.set, set);
+    set.questions.push({
+      question: { text, context, choices, multiple: multi, blocks },
+      answer: answerOf(asked),
+      told: asked.told,
+      was: asked.was ?? null,
+    });
+  }
+  return [...sets.values()].filter((one) =>
+    one.questions.some(({ answer, told }) => !answer || !told),
+  );
+}
+
+function isOpen({ questions }: QuestionSet): boolean {
+  return questions.some(({ answer }) => !answer);
 }
 
 function goalOf({ goal }: Conversation): Work["goal"] {
@@ -30,21 +55,18 @@ function goalOf({ goal }: Conversation): Work["goal"] {
   return { objective: goal.text, state, reason: goal.why ?? null };
 }
 
-function due(chat: Conversation, now: number) {
-  return chat.wakes.filter(({ paused, next }) => !paused && next !== undefined && next <= now);
-}
-
 /**
  * What each conversation was in the middle of, in the order a1pa would have taken it up: its turn,
- * the reports it had not been given, what the user sent, then a wake-up missed meanwhile.
+ * the reports it had not been given, its questions' answers, then what the user sent.
  */
-export function planWork(header: Header, plan: Plan, switchId: string, now: number): Work[] {
+export function planWork(header: Header, plan: Plan, switchId: string): Work[] {
   const known = new Set(plan.chats.map(({ chat }) => chat.id));
   const work: Work[] = [];
   for (const { chat, root, archived } of plan.chats) {
     const resumed = resumeWords(chat);
     const messages: Message[] = [];
-    const questions = openQuestions(chat);
+    const sets = questionSets(chat);
+    const questions = sets.filter(isOpen);
     const asks = questions.length > 0;
     const add = (text: string, from: string | null, own = false) =>
       messages.push({
@@ -58,14 +80,14 @@ export function planWork(header: Header, plan: Plan, switchId: string, now: numb
       const sender = SENDER.exec(report.slice(0, 400))?.[1];
       add(report, sender && known.has(sender) ? agentIdOf(sender) : null);
     }
+    for (const { questions: given } of sets.filter((set) => !isOpen(set))) {
+      const text = answersText(given);
+      if (text) add(text, null);
+    }
     for (const waiting of [...chat.unsent, ...chat.queue]) {
       add(withFiles(waiting, header.files), null, true);
     }
     const isMoving = resumed !== null || messages.length > 0;
-    // One at rest is woken by its own schedule; Paseo would drop a run that finds it at work.
-    if (isMoving)
-      for (const { name, text } of due(chat, now)) add(`[Wake ${name}]\n\n${text}`, null);
-
     const goal = goalOf(chat);
     if (!isMoving && questions.length === 0 && !goal) continue;
     // a1pa takes up nothing in a conversation it put away.
@@ -96,23 +118,14 @@ export function mayGoOn(chat: Conversation, atWork: ReadonlySet<string>): boolea
   );
 }
 
-/** When each wake-up and task runs next: a run missed meanwhile comes once, at once. */
+/** When each wake-up and task runs next: one missed meanwhile runs once, as its chat is at rest. */
 export function planTimerStarts(
   timers: readonly PlannedTimer[],
   ledger: Pick<Ledger, "schedule">,
-  work: readonly Work[],
-  now: number,
 ): TimerToStart[] {
-  const moving = new Set(
-    work.filter(({ resume, messages }) => resume || messages.length > 0).map((one) => one.agentId),
-  );
-  return timers.flatMap((timer) => {
-    const scheduleId = ledger.schedule(timer.key);
-    if (!scheduleId || !timer.runsInA1pa) return [];
-    const { next } = timer;
-    const isGiven = timer.chatId !== null && moving.has(agentIdOf(timer.chatId));
-    // Handed to the agent with its other messages: `planWork`.
-    return [{ scheduleId, next: next !== null && next <= now && isGiven ? null : next }];
+  return timers.flatMap(({ key, runsInA1pa, next }) => {
+    const scheduleId = ledger.schedule(key);
+    return scheduleId && runsInA1pa ? [{ scheduleId, next }] : [];
   });
 }
 
@@ -159,8 +172,7 @@ export async function countAll(
     const own = alive.filter((timer) => timer.kind === kind);
     return [own.length, own.filter(({ isHere }) => isHere).length] as const;
   };
-  const of = <T>(read: (chat: Conversation) => T[]) =>
-    sum(chats.map(({ chat }) => read(chat).length));
+  const inSets = (sets: readonly QuestionSet[]) => sum(sets.map((set) => set.questions.length));
   const drafts = chats.filter(({ chat }) => chat.draft);
   const workOf = new Map(work.map((one) => [one.agentId, one]));
   const isTaken = ({ chat }: PlannedChat) => workOf.has(agentIdOf(chat.id));
@@ -173,8 +185,14 @@ export async function countAll(
     countOf("wakes", ...timersOf("wake")),
     countOf(
       "queued",
-      of(({ queue, unsent, reports }) => [...queue, ...unsent, ...reports]),
-      sum(work.map((one) => one.messages.filter(({ text }) => !text.startsWith("[Wake ")).length)),
+      sum(
+        chats.map(
+          ({ chat }) =>
+            [...chat.queue, ...chat.unsent, ...chat.reports].length +
+            questionSets(chat).filter((set) => !isOpen(set)).length,
+        ),
+      ),
+      sum(work.map(({ messages: sent }) => sent.length)),
     ),
     countOf(
       "drafts",
@@ -183,8 +201,8 @@ export async function countAll(
     ),
     countOf(
       "questions",
-      sum(asked.map(({ chat }) => openQuestions(chat).length)),
-      sum(work.map(({ questions }) => questions.length)),
+      sum(asked.map(({ chat }) => inSets(questionSets(chat).filter(isOpen)))),
+      sum(work.map(({ questions }) => inSets(questions))),
     ),
     countOf("goals", goals.length, goals.filter(isTaken).length),
     countOf(

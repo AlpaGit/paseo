@@ -23,6 +23,7 @@ import {
 } from "../../shared/switch/contracts.js";
 import { useAct } from "./act.js";
 import { Done } from "./done.js";
+import { MainAction } from "./main-action.js";
 import { messages } from "./messages.js";
 import type { SwitchSource } from "./state.js";
 import { useStyles, type Theme } from "./styles.js";
@@ -33,6 +34,7 @@ const STAGES = {
   checking: "stage_checking",
   starting: "stage_starting",
   returning: "stage_returning",
+  reopening: "stage_reopening",
 } as const;
 type MovingStage = keyof typeof STAGES;
 const HINTS = {
@@ -41,19 +43,20 @@ const HINTS = {
   checking: "hint_checking",
   starting: "hint_starting",
   returning: "hint_returning",
+  reopening: "hint_returning",
 } as const;
 
 export function createSwitchScreen({ useSwitch }: SwitchSource) {
-  return function SwitchScreen({ theme }: PluginSurfaceProps) {
+  return function SwitchScreen({ theme, layout: { compact } }: PluginSurfaceProps) {
     const state = useSwitch();
     if (!state) return <Loading />;
     switch (state.stage) {
       case "idle":
-        return <Begin problem={state.problem} />;
+        return <Begin problem={state.problem} theme={theme} compact={compact} />;
       case "asking":
         return <Asking state={state} />;
       case "done":
-        return <Done state={state} />;
+        return <Done state={state} theme={theme} compact={compact} />;
       default:
         return <Moving state={state} stage={state.stage} theme={theme} />;
     }
@@ -78,20 +81,25 @@ function useProblemWords(): (problem: Problem) => string {
   };
 }
 
-function Begin({ problem }: { problem: Problem | null }) {
+interface Look {
+  theme: Theme;
+  compact: boolean;
+}
+
+function Begin({ problem, ...look }: Look & { problem: Problem | null }) {
   const { t } = useTranslation(messages);
   const problemWords = useProblemWords();
-  const look = useRpc(lookAtSwitch);
+  const lookAt = useRpc(lookAtSwitch);
   // It starts a1pa's own command: once per visit.
   const { data, isFetching, refetch } = useQuery({
     queryKey: ["switch"],
-    queryFn: () => look({}),
+    queryFn: () => lookAt({}),
     staleTime: 60_000,
     retry: false,
   });
   const onRetry = useCallback(() => void refetch(), [refetch]);
   if (!data && isFetching) return <Loading />;
-  if (data && "plan" in data) return <Ready plan={data.plan} problem={problem} />;
+  if (data && "plan" in data) return <Ready plan={data.plan} problem={problem} {...look} />;
   const found = data?.problem ?? { kind: "failed", detail: "" };
   return (
     <SettingsSection title={t("title")}>
@@ -108,7 +116,7 @@ function Begin({ problem }: { problem: Problem | null }) {
   );
 }
 
-function Ready({ plan, problem }: { plan: SwitchPlan; problem: Problem | null }) {
+function Ready({ plan, problem, ...look }: Look & { plan: SwitchPlan; problem: Problem | null }) {
   const { t } = useTranslation(messages);
   const problemWords = useProblemWords();
   const act = useAct();
@@ -128,7 +136,8 @@ function Ready({ plan, problem }: { plan: SwitchPlan; problem: Problem | null })
   return (
     <SettingsSection title={t("title")}>
       <SettingsCard>
-        <SettingsAction
+        <MainAction
+          {...look}
           label={held.join(", ")}
           hint={t("startHint")}
           actionLabel={t("start")}
@@ -256,7 +265,10 @@ function Moving({ state, stage, theme }: { state: SwitchState; stage: MovingStag
           />
         ) : null}
         {problem ? (
-          <SettingsRow label={t("retrying")} hint={problem.detail || problemWords(problem)} />
+          <SettingsRow
+            label={problemWords(problem)}
+            hint={[problem.detail, t("retrying")].filter(Boolean).join(". ")}
+          />
         ) : null}
       </SettingsCard>
     </SettingsSection>

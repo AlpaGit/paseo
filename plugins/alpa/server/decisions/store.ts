@@ -9,6 +9,10 @@ const askedSchema = z.object({
   answer: answerSchema.nullable(),
   /** Closed by the user without an answer. */
   dismissed: z.boolean(),
+  /** The agent read this answer already, in a1pa: it goes in no message. */
+  told: z.boolean().default(false),
+  /** The answer it read in a1pa before the user changed it. */
+  was: z.string().nullable().default(null),
 });
 export type Asked = z.infer<typeof askedSchema>;
 

@@ -43,6 +43,7 @@ export function contributeDecisions(server: PluginServerContext): PluginCleanup 
 
   const stopSwitch = provideForSwitch({
     takeQuestions: (...input) => runtime.take(...input),
+    giveBackQuestions: (agentIds) => runtime.giveBack(agentIds),
   });
 
   const ask = defineAgentTool({
