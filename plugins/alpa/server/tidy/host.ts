@@ -54,8 +54,12 @@ export interface Schedule {
 
 interface OwnHost {
   database: Database;
+  /** All of them, the archived ones from the disk. */
   records(): Promise<StoredAgent[]>;
+  /** Those that are not archived, from memory. */
+  listed(): Promise<StoredAgent[]>;
   workspaces(): Promise<Workspace[]>;
+  workspace(workspaceId: string): Promise<Workspace | null>;
   schedules(): Promise<Schedule[]>;
   isWorking(agentId: string): boolean;
   /** Inside `exclusive`. Paseo archives what it launched with it. */

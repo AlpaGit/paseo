@@ -4,8 +4,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, test } from "node:test";
-import { finishVersion, makeVersion, Stop } from "../update.mjs";
-import { currentVersion } from "../versions.mjs";
+import { finishVersion, goBack, makeVersion, Stop } from "../update.mjs";
+import { currentVersion, takeData } from "../versions.mjs";
 
 let place;
 let repo;
@@ -119,10 +119,43 @@ test("work that is not committed stops the update before it starts", async () =>
   assert.equal(existsSync(steps.folder), false);
 });
 
+test("what Paseo's typecheck rewrites does not stop the update", async () => {
+  const file = "plugin-examples/markdown-panel/package.json";
+  commit(repo, file, "first");
+  const upstream = paseoWrites("theirs.txt", "theirs");
+  writeFileSync(path.join(repo, file), "rewritten by npm\n");
+
+  assert.ok(await makeVersion({ ...steps, upstream }));
+  assert.equal(read(repo, "theirs.txt"), "theirs");
+});
+
 test("only the version in use and the one it replaced are kept", async () => {
   const roots = [];
   for (const name of ["a", "b", "c"])
     roots.push(await makeVersion({ ...steps, upstream: paseoWrites(name, name) }));
 
   assert.deepEqual(roots.map(existsSync), [false, true, true]);
+});
+
+test("going back finds the data as the version before left them, and loses nothing", async () => {
+  const { folder, home, log } = steps;
+  const data = (text) => {
+    mkdirSync(home, { recursive: true });
+    writeFileSync(path.join(home, "paseo.db"), text);
+  };
+  const first = await makeVersion({ ...steps, upstream: paseoWrites("a", "a") });
+  takeData({ home, root: first, log });
+  data("old format");
+  const second = await makeVersion({ ...steps, upstream: paseoWrites("b", "b") });
+  takeData({ home, root: second, log });
+  data("new format");
+  writeFileSync(path.join(home, "paseo.db-wal"), "new format");
+
+  assert.equal(goBack({ folder, home, log, data: true }), first);
+  assert.equal(currentVersion(folder), first);
+  assert.equal(read(home, "paseo.db"), "old format");
+  assert.equal(existsSync(path.join(home, "paseo.db-wal")), false);
+
+  assert.equal(goBack({ folder, home, log, data: true }), second);
+  assert.equal(read(home, "paseo.db"), "new format");
 });

@@ -37,7 +37,10 @@ export function exposeTidyHost(deps: TidyHostDeps): void {
   Reflect.set(globalThis, HOST, {
     database,
     records: () => agentStorage.listAll(),
+    /** Those in the list, which Paseo keeps in memory: the archived ones are read from the disk. */
+    listed: () => agentStorage.listActive(),
     workspaces: () => workspaceRegistry.listAll(),
+    workspace: (workspaceId: string) => workspaceRegistry.get(workspaceId),
     schedules: () => scheduleService.list(),
     isWorking,
     /** From inside the agent's lane, where it was judged. */

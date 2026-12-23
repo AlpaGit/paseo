@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { currentVersion, runningVersion, setRunningVersion, versionsFolder } from "./versions.mjs";
+import { currentVersion, runningVersion, takeData, versionsFolder } from "./versions.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const server = path.join(root, "packages/server");
@@ -105,7 +105,7 @@ function electron(...options) {
 
 async function startDaemon() {
   prepareHome();
-  setRunningVersion(home, root);
+  takeData({ home, root, log: console.log });
   const module = path.join(server, "dist/server/server/daemon-instance.js");
   const { startDaemonInstance } = await import(pathToFileURL(module).href);
   await startDaemonInstance({
@@ -120,7 +120,7 @@ async function startDaemon() {
 
 function runDaemonHere() {
   prepareHome();
-  setRunningVersion(home, root);
+  takeData({ home, root, log: console.log });
   const daemon = spawn(process.execPath, ["dist/scripts/supervisor-entrypoint.js"], {
     cwd: server,
     stdio: "inherit",

@@ -4,14 +4,21 @@
 //   node scripts/alpa/update.mjs --local      our branch as it is committed, nothing merged
 //   node scripts/alpa/update.mjs --continue   the version a conflict or a red check stopped, once
 //                                             the repair is committed in its folder
-//   node scripts/alpa/update.mjs --back       the version before this one
+//   node scripts/alpa/update.mjs --back       the version before this one; with --data, its data as it
+//                                             left them too, for when it cannot read what they became
 // Everything happens in a new folder. The branch and the version to start change last, together, and
 // only for a version that was built and checked. The daemon at work goes on: the next start changes.
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { currentVersion, runningVersion, setCurrentVersion, versionsFolder } from "./versions.mjs";
+import {
+  currentVersion,
+  restoreData,
+  runningVersion,
+  setCurrentVersion,
+  versionsFolder,
+} from "./versions.mjs";
 
 const BRANCH = "alpa";
 const CI_RUNS =
@@ -43,11 +50,26 @@ function branchFolder(repo) {
   return block ? path.resolve(block.split("\n")[0].slice("worktree ".length)) : null;
 }
 
+/** Paseo's own typecheck installs this example, and npm rewrites both files each time. */
+const REWRITTEN = ["package.json", "package-lock.json"].map(
+  (name) => `plugin-examples/markdown-panel/${name}`,
+);
+const uncommitted = (folder) =>
+  git(
+    folder,
+    "status",
+    "--porcelain",
+    "--untracked-files=no",
+    "--",
+    ".",
+    ...REWRITTEN.map((file) => `:(exclude)${file}`),
+  );
+
 /** Moving the branch rewrites the files of its folder: work that is not committed there would be lost. */
 function requireCommitted(repo) {
   const folder = branchFolder(repo);
   if (!folder) return;
-  const changed = git(folder, "status", "--porcelain", "--untracked-files=no");
+  const changed = uncommitted(folder);
   if (changed)
     throw new Stop(`Work is not committed in ${folder}. Commit it on ${BRANCH} first:\n${changed}`);
 }
@@ -62,8 +84,11 @@ function moveBranch(repo, { from, to }) {
       `${BRANCH} moved meanwhile. Start again: the new commits are not in this version.`,
     );
   const folder = branchFolder(repo);
-  if (folder) git(folder, "merge", "--ff-only", to);
-  else git(repo, "update-ref", `refs/heads/${BRANCH}`, to, from);
+  if (folder) {
+    const rewritten = git(folder, "diff", "--name-only", "HEAD", "--", ...REWRITTEN);
+    if (rewritten) git(folder, "checkout", "HEAD", "--", ...rewritten.split("\n"));
+    git(folder, "merge", "--ff-only", to);
+  } else git(repo, "update-ref", `refs/heads/${BRANCH}`, to, from);
 }
 
 /** What an unfinished version is for: enough to go on with it. Absent once it is in use. */
@@ -139,8 +164,7 @@ export async function finishVersion({ repo, folder, build, check }) {
   const plan = readPlan(folder);
   if (!plan) throw new Stop("No version is waiting.");
   const { root, ours } = plan;
-  if (git(root, "status", "--porcelain", "--untracked-files=no"))
-    throw new Stop(`Commit the repair in ${root} first.`);
+  if (uncommitted(root)) throw new Stop(`Commit the repair in ${root} first.`);
   const made = git(root, "rev-parse", "HEAD");
   const again = `Repair it in ${root}, commit there, then run --continue. The version in use has not changed.`;
   for (const [name, step] of [
@@ -164,11 +188,29 @@ export async function finishVersion({ repo, folder, build, check }) {
   return root;
 }
 
-function goBack(folder) {
+function isAtWork(home) {
+  const file = path.join(home, "paseo.pid");
+  if (!existsSync(file)) return false;
+  try {
+    process.kill(JSON.parse(readFileSync(file, "utf8")).pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Names the version before this one as the one to start, with its data when `data` is set. */
+export function goBack({ folder, home, data, log }) {
   const file = path.join(folder, "previous.json");
   const root = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")).root : null;
   if (!root || !existsSync(root))
     throw new Stop("The version before this one is not there any more.");
+  if (data) {
+    if (isAtWork(home)) throw new Stop('Stop its agents first: "Paseo (fork).cmd" --stop.');
+    const kept = restoreData({ home, root });
+    if (!kept) throw new Stop(`No data of ${root} is kept beside ${home}.`);
+    log(`Its data are back, from ${kept}. Those of today are kept beside them.`);
+  }
   const left = currentVersion(folder);
   setCurrentVersion(folder, root);
   writeFileSync(file, JSON.stringify({ root: left }));
@@ -236,7 +278,7 @@ async function main() {
   };
   const has = (option) => process.argv.includes(option);
   let root;
-  if (has("--back")) root = goBack(folder);
+  if (has("--back")) root = goBack({ folder, home, log, data: has("--data") });
   else if (has("--continue")) root = await finishVersion(steps);
   else {
     let upstream = null;

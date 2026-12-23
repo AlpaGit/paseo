@@ -27,6 +27,8 @@ rmSync(trial, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 })
 for (const folder of [path.join(home, ".claude"), paseoHome, project, shots])
   mkdirSync(folder, { recursive: true });
 writeFileSync(path.join(project, "README.md"), "# Projet de démonstration\n");
+// A repository of its own: the sidebar would name the workspace by the branch ours is on.
+execFileSync("git", ["init", "-q", project], { windowsHide: true });
 // The launcher turns the relay on in a home that has no configuration: a trial never reaches it.
 writeFileSync(
   path.join(paseoHome, "config.json"),
@@ -142,26 +144,31 @@ const input = (page) => page.getByRole("textbox").first();
 async function tryPairing(page, name) {
   const { relay } = JSON.parse(await cli("daemon", "status", "--json"));
   assert.equal(relay.enabled, false);
-  await page.addInitScript(() => {
+  // Nothing listens at this relay: the code is drawn from the offer, and nobody scans it.
+  const made = {
+    v: 2,
+    serverId: "essai",
+    daemonPublicKeyB64: "ZXNzYWk=",
+    relay: { endpoint: "127.0.0.1:9", useTls: false },
+  };
+  const link = `https://app.paseo.sh/#offer=${Buffer.from(JSON.stringify(made)).toString("base64url")}`;
+  await page.addInitScript((url) => {
     const parse = JSON.parse;
     JSON.parse = (...args) => {
       const value = parse(...args);
       const message = value?.message ?? value;
       if (message?.type === "daemon.get_pairing_offer.response" && window.madeUpOffer)
-        Object.assign(message.payload, {
-          relayEnabled: true,
-          url: "https://app.paseo.sh/#offer=essai",
-        });
+        Object.assign(message.payload, { relayEnabled: true, url });
       return value;
     };
-  });
+  }, link);
   for (const offer of [false, true]) {
     await page.goto(new URL("/", page.url()).href);
     await page.evaluate((value) => (window.madeUpOffer = value), offer);
     await page.getByRole("button", { name: "Settings", exact: true }).click({ timeout: 60_000 });
     await page.getByText("Devices", { exact: true }).first().click();
-    await page.getByRole("button", { name: "Pair a device" }).click();
-    await page.getByTestId("devices-relay").click();
+    await page.getByRole("button", { name: "Pair or invite", exact: true }).click();
+    if (offer) await page.getByRole("button", { name: "Create invite", exact: true }).click();
     await (
       offer
         ? page.getByLabel("Pairing QR code")
@@ -202,7 +209,7 @@ async function tryDesktop() {
   await agent.send(`browser_snapshot {"browserId":"${browserId}"}`);
   assert.match(await agent.log(), /Le phare est rouge/);
   say("the agent opened the page and read it");
-  await page.getByText("alpa", { exact: true }).first().click();
+  await page.getByText("projet-demo", { exact: true }).nth(1).click();
   await page.mouse.move(900, 600);
   await delay(3_000);
   await page.screenshot({ path: path.join(shots, "agent-browser.png") });

@@ -240,8 +240,8 @@ export class TidyRuntime {
     return host.exclusive(id, async () => {
       if (!(await this.isUnchanged(id, survey))) return false;
       // Paseo would put away with it a child that started, or stayed, since.
-      const hasChild = (await host.records()).some(
-        ({ labels, archivedAt }) => labels["paseo.parent-agent-id"] === id && !archivedAt,
+      const hasChild = (await host.listed()).some(
+        ({ labels }) => labels["paseo.parent-agent-id"] === id,
       );
       if (hasChild) return false;
       const turn = survey.records.get(id)?.lastSettledTurnId ?? null;
@@ -281,7 +281,7 @@ export class TidyRuntime {
   /** The one a scheduled run had to itself. A worktree's keeps the way back to its commits. */
   private async removeEmptyWorkspace(workspaceId: string): Promise<void> {
     const host = this.deps.host();
-    const workspace = (await host.workspaces()).find((one) => one.workspaceId === workspaceId);
+    const workspace = await host.workspace(workspaceId);
     if (!workspace?.archivedAt || workspace.kind === "worktree" || workspace.pinnedAt) return;
     await host.removeWorkspace(workspaceId);
   }

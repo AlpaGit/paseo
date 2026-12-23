@@ -69,7 +69,10 @@ beforeEach(async () => {
     timeline,
     database,
     logger,
-    workspaceRegistry: { listAll: async () => workspaces },
+    workspaceRegistry: {
+      listAll: async () => workspaces,
+      get: async (id: string) => workspaces.find((one) => one.workspaceId === id) ?? null,
+    },
     scheduleService: { list: async () => schedules },
     getClient: () => undefined,
   };

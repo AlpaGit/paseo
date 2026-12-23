@@ -7189,10 +7189,10 @@ export class Session {
       const result: AgentCommandsResult = imported
         ? { kind: "not_found" }
         : await loadAgentCommands(agentId, {
-        agentManager: this.agentManager,
-        agentStorage: this.agentStorage,
-        logger: this.sessionLogger,
-      });
+            agentManager: this.agentManager,
+            agentStorage: this.agentStorage,
+            logger: this.sessionLogger,
+          });
 
       if (result.kind === "commands") {
         this.emit({

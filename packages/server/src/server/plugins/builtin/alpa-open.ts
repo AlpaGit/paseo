@@ -36,7 +36,7 @@ export async function beforeStoredAgentOpens(agentId: string): Promise<void> {
 export function draftBeforeFirstMessage(
   record: StoredAgentRecord | null | undefined,
 ): AgentDraftConfig | null {
-  const imported = record?.metadata["alpa.import"];
+  const imported = record?.metadata?.["alpa.import"];
   if (!record || typeof imported !== "object" || imported === null) return null;
   if (!("first" in imported) || imported.first === "done") return null;
   const { modeId, model, thinkingOptionId } = record.config ?? {};

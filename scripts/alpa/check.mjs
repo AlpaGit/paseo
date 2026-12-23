@@ -40,13 +40,15 @@ for (let at = 0; at < code.length; at += 200) {
 }
 
 const home = path.join(root, ".dev/check-home");
-const env = { ...isolatedEnv({ home }), CI: "1" };
+// Paseo's tests expect a Claude Code to be installed: a fake one answers them.
+const bin = [path.join(root, "plugins/alpa/test/tools/bin")];
+const env = { ...isolatedEnv({ home, bin }), CI: "1" };
 for (const folder of [env.APPDATA, env.LOCALAPPDATA]) mkdirSync(folder, { recursive: true });
 
 run(
   "node tests",
   process.execPath,
-  ["--test", ...ours.filter((file) => file.endsWith(".test.mjs"))],
+  ["--test", ...ours.filter((file) => file.startsWith("scripts/") && file.endsWith(".test.mjs"))],
   { env },
 );
 
@@ -55,7 +57,8 @@ const tests = new Set(
   code
     .flatMap((file) => (file.includes(".test.") ? [file] : [file.replace(/\.tsx?$/, ".test.ts")]))
     .filter(
-      (file) => /\.test\.tsx?$/.test(file) && !slow.test(file) && existsSync(path.join(root, file)),
+      (file) =>
+        /\.test\.(?:tsx?|mjs)$/.test(file) && !slow.test(file) && existsSync(path.join(root, file)),
     ),
 );
 const inside = (folder) =>
