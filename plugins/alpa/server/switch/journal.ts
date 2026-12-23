@@ -37,6 +37,8 @@ export type QuestionSet = z.infer<typeof questionSetSchema>;
 /** One conversation whose work goes on. */
 const workSchema = z.object({
   agentId: z.string(),
+  /** Its id in a1pa. */
+  chatId: z.string(),
   parentAgentId: z.string().nullable(),
   workspaceId: z.string().nullable(),
   /** What takes up its turn: `words.ts`. */
@@ -100,6 +102,8 @@ const fileSchema = z.object({
   files: z.array(z.string()),
   /** The user chose not to wait for what works in a1pa. */
   now: z.boolean(),
+  /** a1pa's own folder. */
+  a1paData: z.string().default(""),
   /** By a1pa's ids, the accounts here. */
   accounts: z.record(z.string(), z.string()),
   /** Set once, before anything starts here: from then on a1pa is behind. */
@@ -123,6 +127,7 @@ export const NEVER: SwitchFile = {
   stage: "idle",
   files: [],
   now: false,
+  a1paData: "",
   accounts: {},
   work: [],
   timers: [],

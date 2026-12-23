@@ -63,6 +63,7 @@ export const leftoverSchema = z.object({
     "account_folder_gone",
     "account_not_shared",
     "work_list",
+    "list_question",
     "mcp_server",
     "project_command",
     "api_chat",

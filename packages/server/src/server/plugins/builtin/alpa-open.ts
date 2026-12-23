@@ -20,25 +20,30 @@ export function setBeforeStoredAgentOpens(run: BeforeOpen): () => void {
   };
 }
 
-let holdsHeartbeats: (agentId: string) => boolean = () => false;
+interface DueSchedule {
+  id: string;
+  target: { type: string; agentId?: string };
+}
 
-export function setHeartbeatHold(holds: (agentId: string) => boolean): () => void {
-  holdsHeartbeats = holds;
+let holdsSchedule: (schedule: DueSchedule) => boolean = () => false;
+
+export function setScheduleHold(holds: (schedule: DueSchedule) => boolean): () => void {
+  holdsSchedule = holds;
   return () => {
-    if (holdsHeartbeats === holds) holdsHeartbeats = () => false;
+    if (holdsSchedule === holds) holdsSchedule = () => false;
   };
 }
 
 /**
- * Whether an agent's due heartbeat stays due: it works, so the run would be refused and counted all
- * the same, or `plugins/alpa` has something to give it first. It then runs once, however long that
- * took.
+ * Whether a due schedule stays due: its agent works, so the run would be refused and counted all
+ * the same, or `plugins/alpa` has something to do first. It then runs once, however long that took.
  */
-export function heartbeatWaits(
-  agentId: string,
+export function scheduleWaits(
+  schedule: DueSchedule,
   agents: { hasInFlightRun(agentId: string): boolean },
 ): boolean {
-  return agents.hasInFlightRun(agentId) || holdsHeartbeats(agentId);
+  const { agentId } = schedule.target;
+  return (agentId !== undefined && agents.hasInFlightRun(agentId)) || holdsSchedule(schedule);
 }
 
 let readAgentId: (id: string) => string = (id) => id;

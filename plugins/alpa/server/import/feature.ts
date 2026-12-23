@@ -11,7 +11,7 @@ import {
 import { accountStore, resolveHome } from "../accounts/store.js";
 import { exportFromA1pa } from "./a1pa.js";
 import { prepareFirstMessage } from "./first-message.js";
-import { refuseWhileReturning } from "../switch/gate.js";
+import { passGate } from "../switch/gate.js";
 import { shareImporter } from "./for-tidy.js";
 import { importedRooms } from "../rooms/for-import.js";
 import { findDatabase } from "../tidy/host.js";
@@ -36,7 +36,7 @@ export function contributeImport(server: PluginServerContext): PluginCleanup {
   const stopSharing = shareImporter(importer);
   // Set before the plugins start; absent only where a plugin runs without the daemon.
   const stopPreparing = findImportHost()?.beforeOpen(async (agentId) => {
-    refuseWhileReturning(agentId);
+    await passGate(agentId);
     await prepareFirstMessage(agentId, importHost(), homes);
   });
 

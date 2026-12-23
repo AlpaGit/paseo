@@ -103,6 +103,7 @@ export const fr: Record<keyof typeof en, string> = {
   left_account_not_shared: "Ce compte n'a pas pu être repris : connecte-le dans Comptes.",
   left_not_started: "Cette conversation n'a pas repris : ouvre-la et envoie un message.",
   left_work_list: "Liste de travail d'a1pa.",
+  left_list_question: "Question d'une liste de travail : réponds-y dans a1pa.",
   left_mcp_server: "Ce serveur MCP ne servait qu'aux modèles d'API d'a1pa.",
   left_project_command: "Commande sans équivalent dans paseo.json.",
   left_api_chat: "Parlait à un modèle d'API : ici, elle se lit seulement.",

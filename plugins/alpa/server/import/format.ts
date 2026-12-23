@@ -61,6 +61,10 @@ const questionSchema = z.object({
     .optional(),
   told: z.boolean().default(false),
   was: z.string().optional(),
+  /** Its answer goes to another chat: a list of points asked it. */
+  elsewhere: z.boolean().default(false),
+  /** A tool of the CLI's own asked it, and ended with its turn. */
+  held: z.boolean().default(false),
   next: z.string().optional(),
 });
 

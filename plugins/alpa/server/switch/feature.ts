@@ -29,7 +29,8 @@ import { whenDaemonStarts } from "../start.js";
 import { ownAgentId } from "./a1pa-ids.js";
 import { a1paApp } from "./a1pa-app.js";
 import { shareSwitch } from "./for-tidy.js";
-import { closeTo, isReturning } from "./gate.js";
+import { followAskBack, writeAskBack } from "./ask-back.js";
+import { closeTo, holdUntilChecked, isBeingChecked, isReturning } from "./gate.js";
 import { SwitchJournal } from "./journal.js";
 import { appSettingsOf, carrySettings, type SettingWriter } from "./settings.js";
 import { Switcher } from "./switcher.js";
@@ -57,9 +58,11 @@ export function contributeSwitch(server: PluginServerContext): PluginCleanup {
   const { env } = process;
   const home = resolveHome(env);
   let current: Switcher | null = null;
+  const checked = holdUntilChecked();
   const ready = SwitchJournal.open(home).then((journal) => {
     // Cut on the way back: what came from a1pa stays closed until it is there.
     closeTo(journal.data.stage === "returning" ? (journal.data.back?.agents ?? []) : []);
+    if (journal.data.stage === "idle") checked();
     current = new Switcher({
       journal,
       importer: theImporter(),
@@ -85,6 +88,9 @@ export function contributeSwitch(server: PluginServerContext): PluginCleanup {
       projectKeyOf,
       requireRoom: (needs) => requireRoom(needs),
       home,
+      writeAskBack: (data) => writeAskBack(home, data),
+      followAskBack: (onAsked) => followAskBack(home, onAsked),
+      checked,
       now: Date.now,
       newId: () => randomBytes(4).toString("hex"),
       wait: (ms, signal) =>
@@ -99,9 +105,14 @@ export function contributeSwitch(server: PluginServerContext): PluginCleanup {
     shareSwitch(ready),
     whenTurnTaken(async ({ agentId }) => (await ready).turnTaken(agentId)),
     findImportHost()?.setAgentIdReader(ownAgentId),
-    findImportHost()?.setHeartbeatHold(
-      (agentId) => isReturning(agentId) || current?.isFirstWorkComing(agentId) === true,
-    ),
+    findImportHost()?.setScheduleHold(({ target: { agentId } }) => {
+      if (isBeingChecked()) return true;
+      return (
+        agentId !== undefined &&
+        (isReturning(agentId) || current?.isFirstWorkComing(agentId) === true)
+      );
+    }),
+    checked,
     whenDaemonStarts((paseo) => {
       ready
         .then((switcher) => switcher.daemonStarted(paseo))

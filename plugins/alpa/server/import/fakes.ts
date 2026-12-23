@@ -166,7 +166,7 @@ export class FakeHost implements ImportHost {
     this.stopped.push(id);
     this.onStop?.(id);
   };
-  setHeartbeatHold = () => () => undefined;
+  setScheduleHold = () => () => undefined;
   /** Where a schedule stands, beside its status. */
   readonly progress = new Map<string, Partial<ScheduleState>>();
   listSchedules = async (): Promise<ScheduleState[]> =>

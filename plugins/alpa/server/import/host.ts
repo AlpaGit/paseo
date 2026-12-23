@@ -126,8 +126,10 @@ export interface ImportHost {
   resumeSchedule(id: string, at?: number): Promise<void>;
   pauseSchedule(id: string): Promise<void>;
   listSchedules(): Promise<ScheduleState[]>;
-  /** While `holds` says so, an agent's due heartbeat stays due, and is not counted. */
-  setHeartbeatHold(holds: (agentId: string) => boolean): () => void;
+  /** While `holds` says so, a due schedule stays due, and its run is not counted. */
+  setScheduleHold(
+    holds: (schedule: { id: string; target: { agentId?: string } }) => boolean,
+  ): () => void;
   /** Its session ends; a message opens it again. */
   closeAgent(agentId: string): Promise<void>;
   removeSchedule(id: string): Promise<void>;

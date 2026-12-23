@@ -99,6 +99,7 @@ export const en = {
   left_account_not_shared: "This account could not be taken over: sign in again in Accounts.",
   left_not_started: "This conversation did not start again: open it and send a message.",
   left_work_list: "A work list of a1pa.",
+  left_list_question: "A question of a work list: answer it in a1pa.",
   left_mcp_server: "This MCP server only served a1pa's API models.",
   left_project_command: "A command with no equivalent in paseo.json.",
   left_api_chat: "It spoke to an API model: here, it can only be read.",

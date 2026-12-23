@@ -1,6 +1,6 @@
 import type { Count, Leftover } from "../../shared/switch/contracts.js";
 import { DRAFT_KEY } from "../../shared/switch/contracts.js";
-import type { Answer } from "../../shared/decisions/contracts.js";
+import { answerSchema, type Answer } from "../../shared/decisions/contracts.js";
 import { answersText } from "../decisions/for-switch.js";
 import type { Conversation, Header } from "../import/format.js";
 import type { AgentRecord, ImportHost } from "../import/host.js";
@@ -15,10 +15,18 @@ const SENDER = /\bchat ([0-9a-f]{16})\b/iu;
 
 type Asked = Conversation["questions"][number];
 
-function answerOf({ answer }: Asked): Answer | null {
+/** One that cannot be read here is given again by the user. */
+function answerOf({ answer, question }: Asked): Answer | null {
   if (!answer) return null;
-  if ("own" in answer) return { kind: "own", text: answer.own };
-  return answer.picked.length > 0 ? { kind: "picked", choices: answer.picked } : null;
+  const read = answerSchema.safeParse(
+    "own" in answer
+      ? { kind: "own", text: answer.own }
+      : { kind: "picked", choices: answer.picked },
+  );
+  if (!read.success) return null;
+  const { data } = read;
+  const isThere = data.kind === "own" || data.choices.every((at) => at < question.choices.length);
+  return isThere ? data : null;
 }
 
 /**
@@ -30,13 +38,16 @@ function questionSets({ questions }: Conversation): QuestionSet[] {
   for (const asked of questions) {
     // Its agent read it, and nothing says what it was.
     if (asked.told && !asked.answer) continue;
+    // `listLeftovers` names it.
+    if (asked.elsewhere) continue;
+    const answer = answerOf(asked);
     const { text, context, choices, multi, blocks } = asked.question;
     const set = sets.get(asked.set) ?? { set: asked.set, next: asked.next ?? null, questions: [] };
     sets.set(asked.set, set);
     set.questions.push({
-      question: { text, context, choices, multiple: multi, blocks },
-      answer: answerOf(asked),
-      told: asked.told,
+      question: { text, context, choices, multiple: multi, blocks: blocks && !asked.held },
+      answer,
+      told: asked.told && answer !== null,
       was: asked.was ?? null,
     });
   }
@@ -94,6 +105,7 @@ export function planWork(header: Header, plan: Plan, switchId: string): Work[] {
     if (archived && !isMoving) continue;
     work.push({
       agentId: agentIdOf(chat.id),
+      chatId: chat.id,
       parentAgentId:
         chat.launched_by && known.has(chat.launched_by) ? agentIdOf(chat.launched_by) : null,
       workspaceId: workspaceIdOf(root.id),
@@ -249,6 +261,11 @@ export function listLeftovers(
       .filter(({ chat, archived }) => !archived && api.has(chat.pick?.connector ?? ""))
       .map(({ chat }) => ({ kind: "api_chat" as const, what: chat.title })),
     ...listSettings(header),
+    ...plan.chats.flatMap(({ chat }) =>
+      chat.questions
+        .filter(({ elsewhere, answered }) => elsewhere && !answered)
+        .map(({ question }) => ({ kind: "list_question" as const, what: question.text })),
+    ),
     ...header.work_lists.map(({ title }) => ({ kind: "work_list" as const, what: title })),
     ...(Array.isArray(servers) ? servers : []).map((name) => ({
       kind: "mcp_server" as const,

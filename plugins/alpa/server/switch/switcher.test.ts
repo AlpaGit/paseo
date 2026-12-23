@@ -30,6 +30,8 @@ class World {
   working = NOTHING_WORKS;
   back: Back | null = null;
   isFull = () => false;
+  /** a1pa's command line asks for the work. */
+  ask = () => {};
   /** What Paseo says of the agents that are not at rest: the message their turn answers. */
   readonly unfinished = new Map<string, object[]>();
   /** What Paseo's queue took, each message once: a known id changes nothing. */
@@ -182,6 +184,12 @@ async function live(world: World, dies: (file: SwitchFile) => boolean = () => fa
       if (world.isFull()) throw new NoRoomError("C:/", 5, 1);
     },
     home,
+    writeAskBack: async () => [],
+    followAskBack: async (onAsked) => {
+      world.ask = onAsked;
+      return () => undefined;
+    },
+    checked: () => undefined,
     now: () => AT,
     newId: () => "one",
     wait: async () => undefined,
@@ -303,6 +311,7 @@ test("the answers given to a call of ask wait here for the last one, as they did
   chat.more = {
     ...chat.more,
     questions: [
+      { ...asked("Of a list?", {}), set: 3, elsewhere: true },
       asked("Color?", { answered: true, answer: { picked: [1] } }),
       asked("Size?", {}),
       // Both answered, the agent not told yet: it is, with the other messages.
@@ -311,7 +320,8 @@ test("the answers given to a call of ask wait here for the last one, as they did
   };
   const { switcher, paseo } = await live(world);
   await switcher.start(paseo, []);
-  const { counts } = await reached(switcher, "done");
+  const { counts, leftovers } = await reached(switcher, "done");
+  expect(leftovers).toContainEqual({ kind: "list_question", what: "Of a list?" });
   await switcher.settled();
   expect(counts).toContainEqual({ what: "questions", there: 2, here: 2 });
   const [set] = world.questions.values();
@@ -390,6 +400,30 @@ test("going back stops what came here, and tells a1pa what it must not do again"
     [QUEUED]: { missed: { next: AT + 600_000, left: 2, paused: false } },
     dddddddddddddddd: { later: { next: AT + 60_000, left: 1, paused: false } },
   });
+});
+
+test("asked for from a1pa's own command line, the work goes back the same way", async () => {
+  const world = new World();
+  const { switcher } = await moved(world);
+  atWork(world);
+  world.ask();
+  await reached(switcher, "idle");
+  expect(world.isGone).toBe(false);
+  expectAllGivenBack(world);
+});
+
+test("a1pa has its work again as the daemon starts: what came from it stops here", async () => {
+  const world = new World();
+  const before = await moved(world);
+  await before.switcher.stop();
+  atWork(world);
+  world.isGone = false;
+  const { switcher, paseo } = await live(world);
+  await switcher.daemonStarted(paseo);
+  expect(switcher.state().stage).toBe("idle");
+  expect(new Set(world.host.stopped)).toEqual(new Set([agentIdOf(PARENT), agentIdOf(CHILD)]));
+  expect([...world.host.schedules.values()]).toEqual(["paused", "paused"]);
+  expect(world.back).toBeNull();
 });
 
 test.each([1, 2, 3, 4])("cut at its step %i, the way back still tells all of it", async (step) => {

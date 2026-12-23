@@ -38,6 +38,8 @@ export interface A1paApp {
   /** It lets go, once nothing works in it or at once. Aborted, it is left as it was. */
   handOver(options: {
     now: boolean;
+    /** The program that asks this app for the work back. */
+    back: readonly string[];
     signal: AbortSignal;
     onWorking(working: Working): void;
   }): Promise<Handed>;
@@ -92,17 +94,18 @@ export function a1paApp(env: NodeJS.ProcessEnv, open: readonly string[]): A1paAp
       throw new A1paAppError(problemOf(code, last));
     },
 
-    async handOver({ now, signal, onWorking }) {
+    async handOver({ now, back, signal, onWorking }) {
       const args = [
         "hand-over",
         ...(now ? ["--now"] : []),
         ...open.flatMap((arg) => ["--open", arg]),
+        ...back.flatMap((arg) => ["--back", arg]),
       ];
       try {
         const { code, last } = await run(args, { signal, onWorking });
         if (last?.state === "moved") return { moved: true };
         // It begins nothing more, and waits for its agents' windows: it is asked again.
-        if (last?.state === "leaving") return this.handOver({ now, signal, onWorking });
+        if (last?.state === "leaving") return this.handOver({ now, back, signal, onWorking });
         return { moved: false, problem: problemOf(code, last) };
       } catch (error) {
         if (!signal.aborted) throw error;

@@ -10,7 +10,7 @@ import type { ScheduleService } from "../../schedule/service.js";
 import type { WorkspaceProvisioningService } from "../../session/workspace-provisioning/workspace-provisioning-service.js";
 import type { ProjectRegistry, WorkspaceRegistry } from "../../workspace-registry.js";
 import type { ScheduleCadence, ScheduleTarget } from "@getpaseo/protocol/schedule/types";
-import { setAgentIdReader, setBeforeStoredAgentOpens, setHeartbeatHold } from "./alpa-open.js";
+import { setAgentIdReader, setBeforeStoredAgentOpens, setScheduleHold } from "./alpa-open.js";
 
 /**
  * Our fork's seam for `plugins/alpa`, which runs in this process: chats written with their past,
@@ -306,8 +306,8 @@ export function exposeImportHost(deps: ImportHostDeps): void {
           };
         },
       ),
-    /** While `holds` says so, an agent's due heartbeat stays due. */
-    setHeartbeatHold,
+    /** While `holds` says so, a due schedule stays due. */
+    setScheduleHold,
     closeAgent: (agentId: string) => agentManager.closeAgent(agentId),
     /** The parent hears how the work its child is about to take up ends. */
     followChild: async (parentAgentId: string, childAgentId: string) =>

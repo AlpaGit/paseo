@@ -65,6 +65,11 @@ interface SwitcherDeps {
   requireRoom(needs: readonly Need[]): Promise<void>;
   /** Paseo's own folder. */
   home: string;
+  /** What asks this app for the work back, for a1pa to keep: `ask-back.ts`. */
+  writeAskBack(a1paData: string): Promise<string[]>;
+  followAskBack(onAsked: () => void): Promise<() => void>;
+  /** As the daemon starts: a1pa was looked at, what came from it may work. */
+  checked(): void;
   now(): number;
   newId(): string;
   /** Resolves after `ms`, or as soon as it is aborted; keeps no process alive. */
@@ -91,6 +96,7 @@ export class Switcher {
   private running: Promise<void> = Promise.resolve();
   private isStopping = false;
   private startTries = 0;
+  private unfollowAsk: (() => void) | null = null;
 
   constructor(private readonly deps: SwitcherDeps) {}
 
@@ -201,6 +207,7 @@ export class Switcher {
 
   async goBack(paseo: Paseo): Promise<void> {
     if (this.file.stage !== "done") throw new Error("There is no move to go back from");
+    this.unfollowAsk?.();
     await this.set({ stage: "returning", problem: null, back: null });
     this.goOn(paseo);
   }
@@ -209,7 +216,10 @@ export class Switcher {
   async daemonStarted(paseo: Paseo): Promise<void> {
     this.paseo = paseo;
     const { stage } = this.file;
-    if (stage === "idle") return;
+    if (stage === "idle") {
+      this.deps.checked();
+      return;
+    }
     // What was left running is looked at anew.
     if (stage === "asking") await this.set({ stage: "preparing" });
     if (stage === "starting" || stage === "done") {
@@ -219,12 +229,17 @@ export class Switcher {
         () => false,
       );
       if (isBack) {
+        // Before anything of it opens.
+        closeTo([...(await this.deps.importer.chats()).keys()].map(agentIdOf));
+        this.deps.checked();
         await this.stopHere(paseo);
         await this.rest();
         return;
       }
     }
-    if (stage !== "done") this.goOn(paseo);
+    this.deps.checked();
+    if (stage === "done") await this.followAsk();
+    else this.goOn(paseo);
   }
 
   /** A chat's turn was taken up: what a1pa had queued behind it follows. */
@@ -255,6 +270,7 @@ export class Switcher {
 
   async stop(): Promise<void> {
     this.isStopping = true;
+    this.unfollowAsk?.();
     await this.interrupt();
   }
 
@@ -281,6 +297,16 @@ export class Switcher {
   private tell(): void {
     const state = this.state();
     for (const listener of this.listeners) listener(state);
+  }
+
+  /** a1pa's own command line can ask for its work while it is here. */
+  private async followAsk(): Promise<void> {
+    this.unfollowAsk?.();
+    this.unfollowAsk = await this.deps.followAskBack(() => {
+      const { paseo } = this;
+      if (paseo && this.file.stage === "done")
+        this.goBack(paseo).catch((error: unknown) => console.warn("[switch]", error));
+    });
   }
 
   private async interrupt(): Promise<void> {
@@ -376,6 +402,7 @@ export class Switcher {
     const { header } = await importer.read();
     const adoption = await this.deps.parts().accounts.adoptAccounts(accountsOf(header));
     await this.set({
+      a1paData: path.dirname(header.files),
       accounts: adoption.accounts,
       leftovers: accountLeftovers(adoption),
     });
@@ -402,8 +429,11 @@ export class Switcher {
   }
 
   private async handOver(signal: AbortSignal): Promise<void> {
+    const back = await this.deps.writeAskBack(this.file.a1paData);
+    if (signal.aborted) return;
     const handed = await this.deps.a1pa.handOver({
       now: this.file.now,
+      back,
       signal,
       onWorking: (working: Working) => this.show({ working }),
     });
@@ -509,6 +539,7 @@ export class Switcher {
       problem: null,
       leftovers: [...this.file.leftovers, ...leftovers],
     });
+    await this.followAsk();
   }
 
   /** In order, each under its own id: what Paseo has already changes nothing. */
