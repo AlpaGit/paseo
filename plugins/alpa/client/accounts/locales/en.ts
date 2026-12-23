@@ -123,6 +123,8 @@ export const en = {
   prefer: "New conversations",
   preferHint: "They start on this account unless you pick another one.",
   preferAction: "Use",
+  removeLoginHeld:
+    "The account was kept: its latest login could not be given back to a1pa. Try again in a moment.",
   removeSharedHint:
     "a1pa keeps this account and its login. Its conversations here move to another account.",
   signInSharedHint:

@@ -223,6 +223,12 @@ quand les plugins sont coupés. Une fonction y a son dossier dans `server/`, `cl
   d'a1pa, le dossier du compte va dans `%LOCALAPPDATA%\paseo-alpa\accounts`, avec 1 Mo d'`agy` et la connexion. Ce qui
   grossit (journaux, caches, `scratch`, `worktrees`, liste `GEMINI_GROWTH`) est lié vers `PASEO_HOME`, et les sessions
   restent dans `~/.gemini`. Les images empruntent la connexion de la même façon, et gardent celle qu'`agy` renouvelle.
+- **Un compte ne part jamais avec la dernière connexion** : avant d'effacer notre dossier Google, au retrait comme au
+  retour à a1pa, on attend que plus rien n'utilise le compte (`uses.ts` pour l'usage et les images), puis le plus récent
+  des deux fichiers devient celui d'a1pa (`returnLogin`). Si c'est impossible, le compte reste entier et on le dit :
+  `giveBackAccounts` rejette avec les noms, et a1pa ne doit pas être rouverte. Une connexion qui n'existe qu'ici, parce
+  que le dossier d'a1pa a disparu, reste un compte du fork. Le fichier partagé est retenu (`adopted.shared`) pour ne pas
+  prendre une connexion pas encore transmise pour une déconnexion là-bas.
 - **Le passage depuis a1pa** parle à ce dossier par `for-switch.ts`. Tant qu'a1pa tourne, ses comptes sont notés mais
   fermés : ni montrés, ni lus, ni utilisés, car deux programmes ne doivent pas renouveler la même connexion. Une fois
   a1pa arrêté ils s'ouvrent, avec les réglages de sa bascule. Les tours laissés en plan partent un par un, toutes les

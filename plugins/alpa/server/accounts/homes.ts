@@ -3,7 +3,7 @@ import path from "node:path";
 import type { AccountKind } from "../../shared/accounts/contracts.js";
 import { CODEX_SETUP } from "./codex-home.js";
 import { GEMINI_GROWTH, GEMINI_SETUP, geminiHome, GOOGLE_TOKEN } from "./gemini-home.js";
-import { followSignOut, joinLogins, shareLogin } from "./linked-login.js";
+import { followSignOut, joinLogins, sharedFile, shareLogin } from "./linked-login.js";
 import { prepareHome, removeHome, type SharedSetup } from "./shared-home.js";
 import { isDefaultAccount, type Account, type AccountStore } from "./store.js";
 
@@ -46,11 +46,13 @@ export async function prepareAccount(
  */
 export async function joinGoogleLogin(store: AccountStore, account: Account): Promise<void> {
   if (account.kind !== "google" || !account.adopted) return;
-  const mine = path.join(store.folder(account.id), GOOGLE_TOKEN);
+  const { mine, theirs } = loginPlaces(store, account.id, account.adopted);
   await mkdir(path.dirname(mine), { recursive: true, mode: 0o700 });
-  const theirs = path.join(account.adopted.folder, GOOGLE_TOKEN);
   try {
-    if (!(await followSignOut(mine, theirs))) await joinLogins(mine, theirs);
+    // Read again: a chat may hold the account as it was before the last join.
+    const shared = (await store.find(account.id))?.adopted?.shared;
+    if (!(await followSignOut(mine, theirs, shared))) await joinLogins(mine, theirs);
+    await noteShared(store, account.id, { mine, theirs });
   } catch (error) {
     // Held by the other app for a moment: ours still works, and the next launch joins them.
     console.warn(`[accounts] could not join the login of ${account.id} with a1pa's`, error);
@@ -66,17 +68,80 @@ export async function ownLoginPlace(store: AccountStore, account: Account): Prom
 
 export async function afterSignIn(store: AccountStore, account: Account): Promise<void> {
   if (account.kind !== "google" || !account.adopted) return;
-  await shareLogin(
-    path.join(store.folder(account.id), GOOGLE_TOKEN),
-    path.join(account.adopted.folder, GOOGLE_TOKEN),
+  const places = loginPlaces(store, account.id, account.adopted);
+  await shareLogin(places.mine, places.theirs);
+  await noteShared(store, account.id, places);
+}
+
+interface LoginPlaces {
+  mine: string;
+  theirs: string;
+}
+
+function loginPlaces(
+  store: AccountStore,
+  id: string,
+  { folder }: NonNullable<Account["adopted"]>,
+): LoginPlaces {
+  return {
+    mine: path.join(store.folder(id), GOOGLE_TOKEN),
+    theirs: path.join(folder, GOOGLE_TOKEN),
+  };
+}
+
+async function noteShared(store: AccountStore, id: string, { mine, theirs }: LoginPlaces) {
+  const shared = await sharedFile(mine, theirs);
+  if (shared) await store.noteShared(id, shared);
+}
+
+/** Whether an account's login is in a file of `folder`. */
+export function hasLogin(kind: AccountKind, folder: string): Promise<boolean> {
+  return stat(path.join(folder, ...SETUPS[kind].logins)).then(
+    (found) => found.isFile(),
+    () => false,
   );
 }
 
-/** Forgets the account and deletes what is ours of it: a1pa's folder, and its login, stay. */
-export async function eraseAccount(store: AccountStore, account: Account): Promise<void> {
+/** The latest login of an account could not be put in a1pa's folder: the account stays here. */
+export class LoginNotReturnedError extends Error {
+  constructor(account: Account, cause?: unknown) {
+    super(`The login of ${account.name ?? account.id} could not be given back to a1pa`, { cause });
+    this.name = "LoginNotReturnedError";
+  }
+}
+
+/**
+ * Before our folder of a Google account goes: agy may have written the login anew since the last
+ * launch, on either side, and the latest has to be a1pa's. The other kinds have it there already.
+ * No CLI may run on the account any more. A folder a1pa no longer has takes nothing.
+ */
+async function returnLogin(store: AccountStore, account: Account): Promise<void> {
+  if (account.kind !== "google" || !account.adopted) return;
+  if (!(await isFolder(account.adopted.folder))) return;
+  const { mine, theirs } = loginPlaces(store, account.id, account.adopted);
+  try {
+    if (await followSignOut(mine, theirs, account.adopted.shared)) return;
+    if (!(await hasLogin("google", store.folder(account.id)))) return;
+    await mkdir(path.dirname(theirs), { recursive: true });
+    if (await hasLogin("google", account.adopted.folder)) await joinLogins(mine, theirs);
+    else await shareLogin(mine, theirs);
+  } catch (error) {
+    throw new LoginNotReturnedError(account, error);
+  }
+  if ((await sharedFile(mine, theirs)) === null) throw new LoginNotReturnedError(account);
+}
+
+/**
+ * Forgets the account and deletes what is ours of it: a1pa's folder, and its login, stay. Throws a
+ * `LoginNotReturnedError`, with nothing deleted, when a1pa would be left with an older login.
+ */
+export async function eraseAccount(store: AccountStore, known: Account): Promise<void> {
+  const account = (await store.find(known.id)) ?? known;
+  await returnLogin(store, account);
   const folder = store.folder(account.id);
   await store.remove(account.id);
   const own = store.ownFolder(account.id);
   if (folder !== account.adopted?.folder) await removeHome(SETUPS[account.kind], folder);
-  if (folder !== own) await removeHome(SETUPS[account.kind], own);
+  // Of the other kinds, one is there only if the user signed in while a1pa's was gone: it stays.
+  if (folder !== own && account.kind === "google") await removeHome(SETUPS.google, own);
 }

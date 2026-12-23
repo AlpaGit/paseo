@@ -61,9 +61,9 @@ export async function followSignedInAccount(
   store: AccountStore,
   env: NodeJS.ProcessEnv,
 ): Promise<boolean> {
-  const accounts = await store.standings("google");
+  const accounts = (await store.standings("google")).filter(({ id }) => !store.uses.isClosed(id));
   const fallback = fallbackAccount(accounts, "google");
-  const account = fallback && !isDefaultAccount(fallback) ? fallback : null;
+  const account = fallback && !isDefaultAccount(fallback) ? await store.find(fallback.id) : null;
   const folder = account ? store.folder(account.id) : undefined;
   if (env[GEMINI_DIR_FALLBACK_ENV] === folder) return false;
   if (account) {

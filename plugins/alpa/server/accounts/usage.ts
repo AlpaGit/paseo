@@ -151,6 +151,12 @@ export class UsageReader {
   }
 
   private async fetch(account: Account, maxAgeMs: number): Promise<Reading> {
+    const { store } = this.deps;
+    if (store.uses.isClosed(account.id)) return (await store.reading(account.id)) ?? NEVER_READ;
+    return store.uses.during(account.id, () => this.fetchNow(account, maxAgeMs));
+  }
+
+  private async fetchNow(account: Account, maxAgeMs: number): Promise<Reading> {
     const { host, store, signedIn, onRead } = this.deps;
     const previous = (await store.reading(account.id)) ?? NEVER_READ;
     const provider = KIND_PROVIDER[account.kind];

@@ -22,8 +22,14 @@ import {
   refreshGoogleModels,
 } from "./google.js";
 import { adoptFrom, listFromA1pa } from "./adopt.js";
-import { provideForSwitch } from "./for-switch.js";
-import { afterSignIn, eraseAccount, ownLoginPlace, prepareAccount } from "./homes.js";
+import { AccountsNotReturnedError, provideForSwitch } from "./for-switch.js";
+import {
+  afterSignIn,
+  eraseAccount,
+  LoginNotReturnedError,
+  ownLoginPlace,
+  prepareAccount,
+} from "./homes.js";
 import { alpaHost } from "./host.js";
 import { startClaudeLogin, startCodexLogin, startGoogleLogin } from "./login-process.js";
 import { LoginSessions } from "./login-sessions.js";
@@ -129,15 +135,29 @@ export function contributeAccounts(server: PluginServerContext): PluginCleanup {
     await store.update(id, patch);
     return {};
   });
+  async function remove(paseo: PluginHookContext["paseo"], account: Account, cutTurns: boolean) {
+    const erase = async () => {
+      logins.cancel(account.id);
+      // Paseo may read its models on this account: it goes to another first.
+      if (account.kind === "google") await followGoogle();
+      await eraseAccount(store, account);
+    };
+    try {
+      return await runtime.remove(paseo, account, { cutTurns, erase });
+    } finally {
+      if (account.kind === "google") await followGoogle();
+    }
+  }
   server.handle(removeAccount, async ({ id, cutTurns = false }, { paseo }) => {
     const account = await store.find(id);
     if (!account || isDefaultAccount(account)) throw new Error("This account cannot be removed");
-    const erase = async () => {
-      logins.cancel(id);
-      await eraseAccount(store, account);
-      if (account.kind === "google") await followGoogle();
-    };
-    return { working: await runtime.remove(paseo, account, { cutTurns, erase }) };
+    try {
+      return { working: await remove(paseo, account, cutTurns) };
+    } catch (error) {
+      if (!(error instanceof LoginNotReturnedError)) throw error;
+      log("an account was not removed", error);
+      return { working: 0, isLoginHeld: true };
+    }
   });
   server.handle(switchAccount, async ({ agentId, accountId }, { paseo }) => ({
     applied: await runtime.switchTo(paseo, agentId, accountId),
@@ -214,12 +234,18 @@ export function contributeAccounts(server: PluginServerContext): PluginCleanup {
     turnsWaiting: () => runtime.turnsWaiting(),
     async giveBackAccounts() {
       await runtime.dropTurns();
-      for (const account of await listFromA1pa(store))
-        await runtime.remove(connected(), account, {
-          cutTurns: true,
-          erase: () => eraseAccount(store, account),
-        });
-      await followGoogle(true);
+      const held: string[] = [];
+      let cause: unknown;
+      for (const account of await listFromA1pa(store)) {
+        try {
+          await remove(connected(), account, true);
+        } catch (error) {
+          log("an account was not given back to a1pa", error);
+          held.push(account.name ?? account.id);
+          cause ??= error;
+        }
+      }
+      if (held.length > 0) throw new AccountsNotReturnedError(held, cause);
     },
   });
 

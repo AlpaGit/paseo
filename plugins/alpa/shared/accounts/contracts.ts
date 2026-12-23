@@ -89,8 +89,11 @@ export const removeAccount = defineRpc({
   name: "accounts.remove",
   /** `cutTurns`: the user was told that chats are at work on the account, and accepts it. */
   input: z.object({ id: z.string(), cutTurns: z.boolean().optional() }),
-  /** Chats at work on the account: above 0, nothing was removed. */
-  output: z.object({ working: z.number() }),
+  /**
+   * `working`: chats at work on the account; above 0, nothing was removed. Nor when `isLoginHeld`:
+   * a1pa could not be given the latest login.
+   */
+  output: z.object({ working: z.number(), isLoginHeld: z.boolean().optional() }),
 });
 
 export const switchAccount = defineRpc({

@@ -14,22 +14,33 @@ import { replaceFile } from "../write-file.js";
 export async function joinLogins(mine: string, theirs: string): Promise<boolean> {
   const [own, other] = await Promise.all([look(mine), look(theirs)]);
   if (!other) return own !== null;
-  if (own && own.ino === other.ino && own.dev === other.dev) return true;
+  if (own && idOf(own) === idOf(other)) return true;
   await (own && own.mtimeNs > other.mtimeNs ? replace(theirs, mine) : replace(mine, theirs));
   return true;
 }
 
+/** The file both names are on, to know it by later. Null while they are on two, or one is missing. */
+export async function sharedFile(mine: string, theirs: string): Promise<string | null> {
+  const [own, other] = await Promise.all([look(mine), look(theirs)]);
+  return own && other && idOf(own) === idOf(other) ? idOf(own) : null;
+}
+
 /**
- * Signed out in the other app: its name is gone while its folder is there, and ours is the last.
- * Ours goes too, so that one login is never signed in here alone.
+ * Signed out in the other app: its name of the file they shared is gone while its folder is there,
+ * and ours is the last. Ours goes too, so that one login is never signed in here alone. A file that
+ * was never `shared` is a sign-in it was not given yet.
  */
-export async function followSignOut(mine: string, theirs: string): Promise<boolean> {
+export async function followSignOut(
+  mine: string,
+  theirs: string,
+  shared: string | undefined,
+): Promise<boolean> {
   const [own, other, folder] = await Promise.all([
     look(mine),
     look(theirs),
     look(path.dirname(theirs)),
   ]);
-  if (!own || other || !folder || own.nlink > 1n) return false;
+  if (!own || other || !folder || own.nlink > 1n || idOf(own) !== shared) return false;
   await unlink(mine);
   return true;
 }
@@ -54,6 +65,10 @@ async function replace(file: string, by: string): Promise<void> {
     // Also once it worked: over the same file under another name, a rename leaves the draft.
     await rm(draft, { force: true }).catch(() => undefined);
   }
+}
+
+function idOf({ dev, ino }: { dev: bigint; ino: bigint }): string {
+  return `${dev}:${ino}`;
 }
 
 function look(file: string) {

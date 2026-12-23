@@ -127,6 +127,8 @@ export const fr = {
   prefer: "Nouvelles conversations",
   preferHint: "Elles démarrent sur ce compte, sauf si vous en choisissez un autre.",
   preferAction: "Utiliser",
+  removeLoginHeld:
+    "Le compte est resté\u00a0: sa dernière connexion n'a pas pu être rendue à a1pa. Réessayez dans un instant.",
   removeSharedHint:
     "a1pa garde ce compte et sa connexion. Ses conversations ici passent sur un autre compte.",
   signInSharedHint:

@@ -436,9 +436,11 @@ export class AccountsRuntime {
       for (let agentId = onAccount(); agentId; agentId = onAccount())
         await this.takeOff(paseo.agents.ref(agentId), account, cutTurns);
       await this.forget(paseo, account);
+      await this.deps.store.uses.close(account.id);
       await erase();
       return 0;
     } finally {
+      this.deps.store.uses.open(account.id);
       this.leaving.delete(account.id);
     }
   }

@@ -1,12 +1,29 @@
-import { link, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import {
+  link,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { adoptFrom, listFromA1pa, type A1paAccounts } from "./adopt.js";
 import { GOOGLE_TOKEN } from "./gemini-home.js";
-import { afterSignIn, eraseAccount, ownLoginPlace, prepareAccount } from "./homes.js";
-import { accountEnv } from "./logins.js";
-import { AccountStore, type Reading } from "./store.js";
+import { followSignedInAccount } from "./google.js";
+import {
+  afterSignIn,
+  eraseAccount,
+  LoginNotReturnedError,
+  ownLoginPlace,
+  prepareAccount,
+} from "./homes.js";
+import { accountEnv, GEMINI_DIR_FALLBACK_ENV } from "./logins.js";
+import { AccountStore } from "./store.js";
 
 let root: string;
 let env: NodeJS.ProcessEnv;
@@ -24,14 +41,6 @@ async function login(id: string, file: string) {
   await mkdir(path.dirname(theirs(id, file)), { recursive: true });
   await writeFile(theirs(id, file), `${id}'s login`);
 }
-const SIGNED_IN: Reading = {
-  key: "a",
-  email: null,
-  plan: null,
-  state: "ready",
-  windows: [],
-  readAt: 1,
-};
 const CONNECTORS = [
   { id: "claude-2", kind: "anthropic-account", name: "Boulot" },
   { id: "claude", kind: "anthropic-account", name: "Perso" },
@@ -139,6 +148,14 @@ test("an account that has to stay on the login's disk lets nothing grow there", 
   expect(await readFile(theirs("google-2", GOOGLE_TOKEN), "utf8")).toBe("google-2's login");
 });
 
+test("the models are read on an account of a1pa's with its login in place", async () => {
+  const { accounts } = await adopt(await a1pa());
+  await followSignedInAccount(store, env);
+  const folder = env[GEMINI_DIR_FALLBACK_ENV]!;
+  expect(folder).toBe(store.folder(accounts["google-2"]!));
+  expect(await readFile(path.join(folder, GOOGLE_TOKEN), "utf8")).toBe("google-2's login");
+});
+
 test("signed out in a1pa is signed out here, until the user signs in here", async () => {
   const { accounts } = await adopt(await a1pa());
   const id = accounts["google-2"]!;
@@ -166,7 +183,8 @@ test("an account with no login, or no folder left, comes signed out and is said"
   const codex = accounts["chatgpt"]!;
   expect(store.folder(codex)).toBe(store.ownFolder(codex));
   expect((await listFromA1pa(store)).map(({ id }) => id)).toContain(codex);
-  await store.setReading(codex, { ...SIGNED_IN });
+  await mkdir(store.folder(codex), { recursive: true });
+  await writeFile(path.join(store.folder(codex), "auth.json"), "signed in here");
   expect((await listFromA1pa(store)).map(({ id }) => id)).not.toContain(codex);
 });
 
@@ -233,4 +251,76 @@ test("while a1pa runs, nothing here uses or shows its accounts", async () => {
   await adoptFrom(store, source, env);
   expect((await store.fallback("claude"))?.id).toBe(accounts.claude);
   expect(await store.settingsToOpen()).toBeNull();
+});
+
+/** agy's way to renew a login: a new file, put in the place of the old one. */
+async function writeAnew(file: string, text: string) {
+  await writeFile(`${file}.new`, text);
+  await rename(`${file}.new`, file);
+}
+
+test("a Google login renewed on either side is a1pa's once the account goes", async () => {
+  const { accounts } = await adopt(await a1pa());
+  const id = accounts["google-2"]!;
+  const account = await prepare(id);
+  const [mine, his] = [path.join(store.folder(id), GOOGLE_TOKEN), theirs("google-2", GOOGLE_TOKEN)];
+  await writeAnew(his, "renewed there");
+  await utimes(his, 1, 1);
+  await writeAnew(mine, "renewed here");
+  await eraseAccount(store, account);
+  expect(await readFile(his, "utf8")).toBe("renewed here");
+
+  await adopt(await a1pa());
+  const again = await prepare(id);
+  await writeAnew(his, "renewed there");
+  await utimes(mine, 1, 1);
+  await eraseAccount(store, again);
+  expect(await readFile(his, "utf8")).toBe("renewed there");
+});
+
+test("an account whose login a1pa cannot be given is not erased", async () => {
+  const { accounts } = await adopt(await a1pa());
+  const id = accounts["google-2"]!;
+  const account = await prepare(id);
+  const mine = path.join(store.folder(id), GOOGLE_TOKEN);
+  await writeAnew(mine, "renewed here");
+  // Nothing can be put in the place of a folder.
+  await rm(theirs("google-2", GOOGLE_TOKEN));
+  await mkdir(theirs("google-2", GOOGLE_TOKEN, "held"), { recursive: true });
+  await utimes(theirs("google-2", GOOGLE_TOKEN), 1, 1);
+  await expect(eraseAccount(store, account)).rejects.toThrow(LoginNotReturnedError);
+  expect(await readFile(mine, "utf8")).toBe("renewed here");
+  expect(await store.find(id)).not.toBeNull();
+});
+
+test("a sign-in a1pa was never given is not taken for a sign-out there", async () => {
+  const source = await a1pa();
+  await rm(theirs("google-2", GOOGLE_TOKEN));
+  const { accounts } = await adopt(source);
+  const id = accounts["google-2"]!;
+  await prepare(id);
+  await writeFile(path.join(store.folder(id), GOOGLE_TOKEN), "signed in here");
+  await eraseAccount(store, await prepare(id));
+  expect(await readFile(theirs("google-2", GOOGLE_TOKEN), "utf8")).toBe("signed in here");
+});
+
+test("going back leaves here a login that is nowhere else", async () => {
+  const source = await a1pa();
+  await rm(theirs("claude"), { recursive: true });
+  const { accounts } = await adopt(source);
+  // Signed in to our folder, its usage not read yet.
+  await mkdir(store.folder(accounts.claude!), { recursive: true });
+  await writeFile(path.join(store.folder(accounts.claude!), ".credentials.json"), "{}");
+  // And one whose folder in a1pa went since.
+  const google = accounts["google-2"]!;
+  await prepare(google);
+  await rm(theirs("google-2"), { recursive: true });
+  const leaving = (await listFromA1pa(store)).map(({ id }) => id);
+  expect(leaving).not.toContain(accounts.claude);
+  expect(leaving).not.toContain(google);
+  expect(leaving).toContain(accounts["claude-2"]);
+  expect((await store.find(google))?.adopted).toBeUndefined();
+  expect(await readFile(path.join(store.folder(google), GOOGLE_TOKEN), "utf8")).toBe(
+    "google-2's login",
+  );
 });

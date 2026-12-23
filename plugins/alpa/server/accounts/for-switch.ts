@@ -30,9 +30,22 @@ export interface AccountsForSwitch {
   turnsWaiting(): Promise<string[]>;
   /**
    * Back to a1pa: its accounts are forgotten and no resume of the move starts any more. Its folders
-   * and logins stay as they are.
+   * stay, with the latest login of each. Rejects with an `AccountsNotReturnedError` when some could
+   * not be let go: those are whole and still here, the others are done. Safe to run again.
    */
   giveBackAccounts(): Promise<void>;
+}
+
+/** Until these are given back, a1pa would run on logins older than the ones here. */
+export class AccountsNotReturnedError extends Error {
+  constructor(
+    /** As the user knows them. */
+    readonly accounts: readonly string[],
+    cause: unknown,
+  ) {
+    super(`Not given back to a1pa: ${accounts.join(", ")}`, { cause });
+    this.name = "AccountsNotReturnedError";
+  }
 }
 
 let current: AccountsForSwitch | null = null;

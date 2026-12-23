@@ -140,8 +140,12 @@ function RemoveAccount({ id, isShared }: { id: string; isShared: boolean }) {
   const [working, setWorking] = useState(0);
   const press = useCallback(() => {
     if (!confirming) return setConfirming(true);
-    run(async () => setWorking((await remove({ id, cutTurns: working > 0 })).working));
-  }, [confirming, id, remove, run, working]);
+    run(async () => {
+      const outcome = await remove({ id, cutTurns: working > 0 });
+      setWorking(outcome.working);
+      if (outcome.isLoginHeld) throw new Error(t("removeLoginHeld"));
+    });
+  }, [confirming, id, remove, run, t, working]);
   const hint = t(isShared ? "removeSharedHint" : "removeHint");
   const confirm = t(working > 0 ? "removeAtWorkConfirm" : "removeConfirm");
   return (

@@ -15,6 +15,7 @@ import {
 } from "../../shared/accounts/contracts.js";
 import { fallbackAccount, scopeBinds } from "../../shared/accounts/names.js";
 import { writeWhole } from "../write-file.js";
+import { AccountUses } from "./uses.js";
 
 const accountSchema = z.object({
   id: z.string(),
@@ -32,6 +33,8 @@ const accountSchema = z.object({
       folder: z.string(),
       /** False while a1pa runs: it alone uses the login. */
       isOpen: z.boolean(),
+      /** Google's: the file both had for their login when it was last seen, see `sharedFile`. */
+      shared: z.string().optional(),
     })
     .optional(),
 });
@@ -137,6 +140,8 @@ export class AccountStore {
   private loading: Promise<StoreFile> | null = null;
   private writing: Promise<void> = Promise.resolve();
   private readonly directory: string;
+  /** Who runs a CLI on an account besides its chats. */
+  readonly uses = new AccountUses();
 
   constructor(home: string) {
     this.directory = path.join(home, "alpa");
@@ -200,7 +205,10 @@ export class AccountStore {
       const taken = accounts.map((account) => {
         const known = data.accounts.find(({ id }) => id === account.id);
         if (!known) return account;
-        if (account.adopted && known.adopted) account.adopted.isOpen = known.adopted.isOpen;
+        if (account.adopted && known.adopted) {
+          account.adopted.isOpen = known.adopted.isOpen;
+          account.adopted.shared = known.adopted.shared;
+        }
         // What the user changed here since stays.
         account.name = known.name ?? account.name;
         account.manualOnly ||= known.manualOnly;
@@ -235,6 +243,15 @@ export class AccountStore {
     return (await this.load()).accounts;
   }
 
+  async noteShared(id: string, shared: string): Promise<void> {
+    const adopted = (await this.find(id))?.adopted;
+    if (!adopted || adopted.shared === shared) return;
+    await this.change((data) => {
+      const account = data.accounts.find((candidate) => candidate.id === id);
+      if (account?.adopted) account.adopted.shared = shared;
+    });
+  }
+
   /** Its folder in a1pa is gone: from now on the account is ours alone. */
   async detach(id: string): Promise<void> {
     await this.change((data) => {
@@ -263,9 +280,12 @@ export class AccountStore {
   }
 
   /** The accounts of a kind with what was last known of their login. */
-  async standings(
-    kind: AccountKind,
-  ): Promise<(Account & { state: AccountState; isPreferred: boolean })[]> {
+  async standings(kind: AccountKind): Promise<
+    (Pick<Account, "id" | "kind" | "name" | "manualOnly"> & {
+      state: AccountState;
+      isPreferred: boolean;
+    })[]
+  > {
     const { accounts, readings, preferred } = await this.load();
     return accounts
       .filter((account) => account.kind === kind && isOpen(account))

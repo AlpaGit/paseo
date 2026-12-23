@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { ACCOUNT_KEY } from "../../shared/accounts/contracts.js";
 import type { ImageKind } from "../../shared/images/contracts.js";
 import type { Account, Reading } from "../accounts/store.js";
+import { AccountUses } from "../accounts/uses.js";
 import { ImageMakers } from "./makers.js";
 import type { ImageRequest, Outcome } from "./outcome.js";
 
@@ -73,6 +74,7 @@ async function setup(options: Setup) {
       accounts: async (kind) => accounts[kind!] ?? [],
       reading: async (id) => (readings[id] as Reading | undefined) ?? null,
       limitedUntil: async () => null,
+      uses: new AccountUses(),
       folder,
     },
     env: {

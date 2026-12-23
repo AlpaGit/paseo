@@ -26,7 +26,7 @@ export interface Made {
 }
 
 export interface MakersDeps {
-  store: Pick<AccountStore, "accounts" | "reading" | "limitedUntil" | "folder">;
+  store: Pick<AccountStore, "accounts" | "reading" | "limitedUntil" | "folder" | "uses">;
   env: NodeJS.ProcessEnv;
   host(): AlpaHost | null;
   /** Whose accounts are asked first. */
@@ -143,7 +143,24 @@ export class ImageMakers {
     };
   }
 
+  /** An account removed meanwhile stops its image, and the next one is asked. */
   private async ask(maker: Maker, request: ImageRequest, signal: AbortSignal): Promise<Outcome> {
+    try {
+      return await this.deps.store.uses.during(maker.account.id, (gone) =>
+        this.askWhileThere(maker, request, AbortSignal.any([signal, gone])),
+      );
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!this.deps.store.uses.isClosed(maker.account.id)) throw error;
+      return { kind: "unable", why: "the account was just removed" };
+    }
+  }
+
+  private async askWhileThere(
+    maker: Maker,
+    request: ImageRequest,
+    signal: AbortSignal,
+  ): Promise<Outcome> {
     const { now, wait } = this.deps;
     const started = now();
     let outcome = await maker.make(request, signal);

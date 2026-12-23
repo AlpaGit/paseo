@@ -408,6 +408,23 @@ test("a removal cuts no turn before the user accepts it, and the chat says it di
   expect(chat.rows.at(-1)).toMatchObject({ reason: "removed_at_work" });
 });
 
+test("an account goes once its images and readings have ended, and none starts meanwhile", async () => {
+  const chat = await scenario({ usage: { claude: { usedPct: 5 }, "claude-work": { usedPct: 5 } } });
+  const { uses } = chat.store;
+  const order: string[] = [];
+  const image = uses.during("claude-work", async (gone) => {
+    await new Promise((resolve) => gone.addEventListener("abort", resolve));
+    await Promise.resolve();
+    order.push("image ended");
+  });
+  await chat.remove("claude-work", false, async () => {
+    order.push("erased");
+    await expect(uses.during("claude-work", async () => order.push("late"))).rejects.toThrow();
+  });
+  await image;
+  expect(order).toEqual(["image ended", "erased"]);
+});
+
 test("a chat closed when its account was removed names its new one once opened", async () => {
   const chat = await scenario({ usage: { claude: { usedPct: 5 }, "claude-work": { usedPct: 5 } } });
   await chat.choose("claude-work");

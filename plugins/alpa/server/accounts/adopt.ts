@@ -2,7 +2,8 @@ import { stat } from "node:fs/promises";
 import path from "node:path";
 import type { AccountKind, SwitchingSettings } from "../../shared/accounts/contracts.js";
 import { codexHome } from "./logins.js";
-import { GOOGLE_TOKEN, geminiHome } from "./gemini-home.js";
+import { geminiHome } from "./gemini-home.js";
+import { hasLogin } from "./homes.js";
 import { onSameDisk } from "./linked-login.js";
 import { userHome } from "./shared-home.js";
 import type { Account, AccountStore } from "./store.js";
@@ -41,11 +42,6 @@ const KINDS: Readonly<Record<string, AccountKind>> = {
   "anthropic-account": "claude",
   "chatgpt-account": "codex",
   "google-account": "google",
-};
-const LOGINS: Readonly<Record<AccountKind, string>> = {
-  claude: ".credentials.json",
-  codex: "auth.json",
-  google: GOOGLE_TOKEN,
 };
 
 /**
@@ -108,16 +104,24 @@ function switchingOf(rules: NonNullable<A1paAccounts["switch"]>): SwitchingSetti
 const THEIR_ID = /^(?:claude|codex|google)-a1pa-/;
 
 /**
- * What going back to a1pa forgets: its accounts, and those that came with no folder. One the user
- * signed in to here since is their own by now.
+ * What going back to a1pa forgets: its accounts, and those that came with no folder. A login that is
+ * nowhere but here stays, and its account is the user's own by now: they signed in here, or a1pa's
+ * folder went since.
  */
 export async function listFromA1pa(store: AccountStore): Promise<Account[]> {
-  const accounts = await store.all();
-  const states = await Promise.all(accounts.map(({ id }) => store.reading(id)));
-  return accounts.filter(
-    ({ id, adopted }, index) =>
-      adopted || (THEIR_ID.test(id) && (states[index]?.state ?? "signed_out") === "signed_out"),
-  );
+  const leaving: Account[] = [];
+  for (const account of await store.all()) {
+    const { id, kind, adopted } = account;
+    if (!adopted && !THEIR_ID.test(id)) continue;
+    const isTheirs = adopted !== undefined && (await exists(adopted.folder));
+    // The file, not the last reading, which may be older than a sign-in: only a Keychain has none.
+    const isInKeychain =
+      !adopted && usesKeychain(kind) && (await store.reading(id))?.state === "ready";
+    const isOnlyHere = !isTheirs && (isInKeychain || (await hasLogin(kind, store.folder(id))));
+    if (!isOnlyHere) leaving.push(account);
+    else if (adopted) await store.detach(id);
+  }
+  return leaving;
 }
 
 /** Shares of a window there, whole percents here, within what the setting takes. */
@@ -161,13 +165,16 @@ async function folderBeside(
   return null;
 }
 
+/** On macOS Claude Code keeps a login in the Keychain, under its folder's name. */
+function usesKeychain(kind: AccountKind): boolean {
+  return kind === "claude" && process.platform === "darwin";
+}
+
 async function noteLogin(store: AccountStore, account: Account, { notes }: Adoption) {
   if (!account.adopted) return;
   const { connector, folder } = account.adopted;
   const { kind, id, name } = account;
-  // On macOS Claude Code keeps it in the Keychain, under the folder's name.
-  const isInKeychain = kind === "claude" && process.platform === "darwin";
-  const isSignedIn = isInKeychain || (await exists(path.join(folder, LOGINS[kind])));
+  const isSignedIn = usesKeychain(kind) || (await hasLogin(kind, folder));
   if (!isSignedIn) notes.push({ connector, name, state: "signed_out" });
   // Until its usage is read: new chats may start on it.
   if (await store.reading(id)) return;
