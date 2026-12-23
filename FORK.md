@@ -218,7 +218,7 @@ quand les plugins sont coupés. Une fonction y a son dossier dans `server/`, `cl
 - **Google à part** : `agy` garde sa connexion à côté de ses sessions, et a1pa efface de ses dossiers les sessions
   qu'aucune de ses conversations ne nomme. Le compte a donc un dossier à nous, et seul le fichier de connexion porte
   deux noms (lien dur, `linked-login.ts`). Si l'un des deux programmes le réécrit au lieu de le modifier, le plus récent
-  remplace l'autre au lancement suivant. Une déconnexion dans a1pa vaut ici aussi.
+  remplace l'autre à la fin du tour et à chaque lancement, car a1pa peut reprendre seule, Paseo éteint. Une déconnexion dans a1pa vaut ici aussi.
 - **Google sur un autre disque** : un lien dur ne passe pas d'un disque à l'autre. Si `PASEO_HOME` n'est pas sur celui
   d'a1pa, le dossier du compte va dans `%LOCALAPPDATA%\paseo-alpa\accounts`, avec 1 Mo d'`agy` et la connexion. Ce qui
   grossit (journaux, caches, `scratch`, `worktrees`, liste `GEMINI_GROWTH`) est lié vers `PASEO_HOME`, et les sessions

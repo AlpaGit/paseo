@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -8,6 +8,7 @@ import type { HostUsage } from "./host.js";
 import { accountKind } from "../../shared/accounts/names.js";
 import { MAX_TRIES } from "./failures.js";
 import { whenTurnTaken, type TurnToResume } from "./for-switch.js";
+import { GOOGLE_TOKEN } from "./gemini-home.js";
 import { GEMINI_DIR_ENV } from "./logins.js";
 import { AccountsRuntime } from "./runtime.js";
 import { AccountStore } from "./store.js";
@@ -842,6 +843,31 @@ test("a chat opened before a1pa let go of its account is on it for its next turn
   await chat.rejoin();
   expect(chat.launch()).toMatchObject({ CLAUDE_SECURESTORAGE_CONFIG_DIR: folder });
   expect(chat.account()).toBe("claude-a1pa");
+});
+
+test("a Google login renewed during a turn is a1pa's as soon as it ends", async () => {
+  const chat = await google();
+  const theirs = path.join(home, "a1pa");
+  const his = path.join(theirs, GOOGLE_TOKEN);
+  await mkdir(path.dirname(his), { recursive: true });
+  await writeFile(his, "old");
+  const adopted = { connector: "google-2", folder: theirs, isOpen: true };
+  const account = { id: "google-a1pa", kind: "google", name: "Asso", manualOnly: false } as const;
+  await chat.store.adopt([{ ...account, adopted }], { settings: null, preferred: {} });
+  chat.agent.metadata[ACCOUNT_KEY] = account.id;
+  await chat.opens();
+  const mine = path.join(chat.store.folder(account.id), GOOGLE_TOKEN);
+  const renew = async (text: string) => {
+    await utimes(his, 1, 1);
+    await writeFile(`${mine}.new`, text);
+    await rename(`${mine}.new`, mine);
+  };
+  await renew("renewed");
+  await chat.turnEnds();
+  await vi.waitFor(async () => expect(await readFile(his, "utf8")).toBe("renewed"));
+  await renew("again");
+  chat.closes();
+  await vi.waitFor(async () => expect(await readFile(his, "utf8")).toBe("again"));
 });
 
 test("many turns of a1pa's start one after the other", async () => {

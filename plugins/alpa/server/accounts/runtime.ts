@@ -37,7 +37,7 @@ import {
 } from "./store.js";
 import { handedMessageId, isWrittenByUser, pluginMessageId } from "../message-origin.js";
 import { AfterFailure } from "./after-failure.js";
-import { prepareAccount } from "./homes.js";
+import { joinGoogleLogin, prepareAccount } from "./homes.js";
 import { tellTurnTaken, type TurnToResume } from "./for-switch.js";
 import { MAX_TRIES, passingCause, retryDelay } from "./failures.js";
 import { Waits } from "./waits.js";
@@ -256,6 +256,7 @@ export class AccountsRuntime {
   }
 
   closed(agentId: string): void {
+    this.shareLogin(agentId);
     this.opened.delete(agentId);
   }
 
@@ -270,7 +271,22 @@ export class AccountsRuntime {
   turnEnded(event: PluginHookPayload<"agent.turn.after">, paseo: Paseo): Promise<void> {
     const handled = this.followUp(event, paseo);
     this.afterFailures.turnEnded(event.agent.id, event.turnId, handled);
+    this.shareLogin(event.agent.id);
     return handled;
+  }
+
+  /**
+   * agy may have written its login anew: a1pa has it at once, not at the next launch, since it can
+   * take its work back while this daemon is stopped.
+   */
+  private shareLogin(agentId: string): void {
+    const { store, log } = this.deps;
+    const share = async () => {
+      const account = await store.find(this.opened.get(agentId));
+      if (!account?.adopted || !isOpen(account) || store.uses.isClosed(account.id)) return;
+      await store.uses.during(account.id, () => joinGoogleLogin(store, account));
+    };
+    share().catch((error: unknown) => log("could not share a login with a1pa", error));
   }
 
   private async followUp(
